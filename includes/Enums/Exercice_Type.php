@@ -46,7 +46,7 @@ enum Exercice_Type: int {
 			self::ASSOCI_PLAN        => "6 - Associ'Plan",
 			self::MARCHE_HEROS       => '7 - Marche du Héros',
 			self::VISION_CHECS       => "8 - Vision'checs",
-			self::PARCOURS           => '9 - Parcours',
+			self::PARCOURS           => '9 - Parkour',
 			self::ECHEC_EVAL         => "10 - Echec'éval",
 			self::CLASS_ECHECS       => "11 - Class'échecs",
 			self::QUI_SUIS_JE        => '12 - Qui-suis-je ?',

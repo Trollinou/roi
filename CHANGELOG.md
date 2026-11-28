@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+*   **Exercice Type 9 (Parkour) — Renommage des libellés (`includes/Enums/Exercice_Type.php`, `includes/Metaboxes/Exercice/Types/TypeParcours.php`, `README.md`, `USING.md`) :**
+    *   Remplacement du libellé « Parcours » par « Parkour » dans l'interface back-office et la documentation.
+
 ## [1.12.0] - 2026-11-23
 
 *   **Éditeur FEN (`FenEditor`) — Lecture directe de la position & synchronisation des formes (`src/components/FenEditor/FenEditor.tsx`) :**

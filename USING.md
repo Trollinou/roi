@@ -56,10 +56,10 @@ Permet d'afficher et de rejouer une partie d'échecs complète :
 * **Principe :** Dès la position initiale, l'exercice propose un choix clé parmi 3 options (le bon plan sur la branche principale et 2 variantes explorables). Sur la branche principale, des moments de choix QCM successifs accompagnent l'apprenant jusqu'au plan final.
 * **Édition :** Champ PGN dédié avec bouton d'ouverture de l'éditeur PGN et composant d'aperçu dynamique (`createPgnPreviewViewer`) avec navigation pas-à-pas et affichage des commentaires.
 
-### Type 9 — Parcours (Série de 3)
-* **Configuration :** Chaque exercice de type 9 permet de renseigner une série de 3 parcours indépendants.
+### Type 9 — Parkour (Série de 3)
+* **Configuration :** Chaque exercice de type 9 permet de renseigner une série de 3 parkours indépendants.
 * **Variantes supportées :**
-  * `standard` (Parcours classique) : Relever le défi en rejoignant la case cible sans s'arrêter sur les cases rouges.
+  * `standard` (Parkour classique) : Relever le défi en rejoignant la case cible sans s'arrêter sur les cases rouges.
   * `pacman` (Gourmand) : Obligation de manger toutes les pièces adverses avant d'atteindre l'arrivée.
   * `stealth` (Pas vu, pas pris) : Se déplacer vers la case cible sans jamais s'arrêter sur une case surveillée par l'adversaire ou rouge.
   * `traces` (Mais qui a bien pu laisser ces traces ?) : Déduction de la pièce responsable des traces représentées par les formes géométriques. La pièce attendue est déduite automatiquement de la position FEN.
@@ -222,16 +222,16 @@ Ces données sont transmises de manière sécurisée via l'API REST de sauvegard
   - **Option « Non assignés uniquement » :** Case à cocher présente sous les filtres (activée par défaut) pour n'afficher que les exercices, leçons et vidéos qui ne sont pas encore assignés à un autre cours. Si elle est décochée, l'ensemble des éléments du chapitre/niveau redevient accessible.
   - **Contenu du cours / Playlist (colonne de droite) :** Glisser-déposer (Drag & Drop) pour ordonner la playlist. Les éléments présents dans la playlist du cours en cours d'édition restent masqués du catalogue de gauche en permanence.
 
-## Constructeur d'Exercices — Type 9 : Parcours (Série de 3)
+## Constructeur d'Exercices — Type 9 : Parkour (Série de 3)
 
 ### Variantes disponibles
-* **`standard` (Parcours classique) :** Déplacement de la case de départ (cercle bleu) à la case d'arrivée (cercle vert) en évitant les cases piégées (cercles rouges).
+* **`standard` (Parkour classique) :** Déplacement de la case de départ (cercle bleu) à la case d'arrivée (cercle vert) en évitant les cases piégées (cercles rouges).
 * **`pacman` (Manger toutes les pièces) :** Capturer l'ensemble des pièces adverses avant de rejoindre la case d'arrivée.
 * **`stealth` (Pas vu, pas pris) :** Infiltrer la zone cible sans jamais poser le pied sur une case contrôlée par une pièce adverse.
 * **`traces` (Retrouver la pièce) :** Retrouver la pièce d'après ses traces sur l'échiquier.
 
-### Parcours en Boucle Fermée (Tour complet d'une pièce)
-* **Configuration :** Pour créer un parcours en tour complet (ex: contourner une Dame ennemie avec un Cavalier), placez **uniquement un cercle bleu** sur la case de départ (`c3`). Ne placez aucun cercle vert.
+### Parkour en Boucle Fermée (Tour complet d'une pièce)
+* **Configuration :** Pour créer un parkour en tour complet (ex: contourner une Dame ennemie avec un Cavalier), placez **uniquement un cercle bleu** sur la case de départ (`c3`). Ne placez aucun cercle vert.
 * **Détection automatique :** Le constructeur déduit automatiquement `is_loop: true` et positionne la case d'arrivée sur la case de départ.
 * **Validation mathématique (Winding Number) :** Le moteur suit l'enroulement angulaire ($\ge 360^\circ$) et le passage par les 4 quadrants autour de la pièce centrale. Un aller-retour frauduleux est automatiquement rejeté.
 
