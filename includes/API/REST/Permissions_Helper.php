@@ -9,7 +9,11 @@ declare(strict_types=1);
 
 namespace ROI\API\REST;
 
+use ROI\DTO\Device_Context_DTO;
+use ROI\Services\Offline\Dame_Bridge_Service;
+use ROI\Services\Offline\Device_Auth_Service;
 use WP_Error;
+use WP_REST_Request;
 
 /**
  * Class Permissions_Helper
@@ -54,41 +58,53 @@ class Permissions_Helper {
 	}
 
 	/**
-	 * Checks if the current user is logged in and belongs to an allowed Apprentissage role.
+	 * Checks if the current user is logged in and belongs to an allowed Apprentissage role,
+	 * or if the request carries a valid X-ROI-Device-Token when no user session is active.
+	 *
+	 * @param WP_REST_Request|null $request Optional REST request for device-token auth.
+	 * @return bool|WP_Error
+	 */
+	public static function check_apprentissage_access( ?WP_REST_Request $request = null ): bool|WP_Error {
+		if ( is_user_logged_in() ) {
+			return self::check_logged_in_user_role();
+		}
+
+		if ( null !== $request ) {
+			$raw_device_token = trim( (string) $request->get_header( 'X-ROI-Device-Token' ) );
+			if ( '' !== $raw_device_token ) {
+				$auth_result = ( new Device_Auth_Service() )->authenticate_request( $request );
+				if ( is_wp_error( $auth_result ) ) {
+					return $auth_result;
+				}
+				return true;
+			}
+		}
+
+		return new WP_Error(
+			'rest_forbidden',
+			__( 'Vous devez être connecté.', 'roi' ),
+			array( 'status' => 401 )
+		);
+	}
+
+	/**
+	 * Checks if the current request has an authenticated WordPress/JWT user session with Apprentissage access.
+	 * Explicitly rejects Device-Token-only requests.
 	 *
 	 * @return bool|WP_Error
 	 */
-	public static function check_apprentissage_access(): bool|WP_Error {
-		if ( ! is_user_logged_in() ) {
-			return new WP_Error(
-				'rest_forbidden',
-				__( 'Vous devez être connecté.', 'roi' ),
-				array( 'status' => 401 )
-			);
-		}
-
-		$user          = wp_get_current_user();
-		$allowed_roles = self::get_allowed_roles();
-		$intersect     = array_intersect( $allowed_roles, (array) $user->roles );
-
-		if ( empty( $intersect ) ) {
-			return new WP_Error(
-				'rest_forbidden',
-				__( 'Accès non autorisé.', 'roi' ),
-				array( 'status' => 403 )
-			);
-		}
-
-		return true;
+	public static function check_session_apprentissage_access(): bool|WP_Error {
+		return self::check_apprentissage_access( null );
 	}
 
 	/**
 	 * Checks if the current user is a trainer or administrator with Apprentissage access.
+	 * Systematically refuses Device-Token-only requests.
 	 *
 	 * @return bool|WP_Error
 	 */
 	public static function check_entraineur_access(): bool|WP_Error {
-		$base_access = self::check_apprentissage_access();
+		$base_access = self::check_session_apprentissage_access();
 		if ( is_wp_error( $base_access ) ) {
 			return $base_access;
 		}
@@ -97,6 +113,60 @@ class Permissions_Helper {
 			return new WP_Error(
 				'rest_forbidden',
 				__( 'Accès réservé aux entraîneurs et administrateurs.', 'roi' ),
+				array( 'status' => 403 )
+			);
+		}
+
+		return true;
+	}
+
+	/**
+	 * Verifies access for a DAME member in either a standard WP user context or an offline Device context.
+	 *
+	 * @param int                     $member_id The DAME adherent post ID.
+	 * @param Device_Context_DTO|null $device    Optional authenticated offline device context.
+	 * @return bool
+	 */
+	public static function can_access_member_in_context( int $member_id, ?Device_Context_DTO $device = null ): bool {
+		if ( $member_id <= 0 ) {
+			return false;
+		}
+
+		if ( null === $device ) {
+			return self::can_access_member( $member_id );
+		}
+
+		$bridge = new Dame_Bridge_Service();
+
+		if ( $device->is_club() ) {
+			return $bridge->is_member_active( $member_id, true );
+		}
+
+		if ( $device->is_individual() ) {
+			$allowed_ids = $bridge->get_active_member_ids_for_individual(
+				$device->activated_by_user_id,
+				$device->activation_email
+			);
+			return in_array( $member_id, $allowed_ids, true );
+		}
+
+		return false;
+	}
+
+	/**
+	 * Verifies that the logged-in WordPress user belongs to an allowed Apprentissage role.
+	 *
+	 * @return bool|WP_Error
+	 */
+	private static function check_logged_in_user_role(): bool|WP_Error {
+		$user          = wp_get_current_user();
+		$allowed_roles = self::get_allowed_roles();
+		$intersect     = array_intersect( $allowed_roles, (array) $user->roles );
+
+		if ( empty( $intersect ) ) {
+			return new WP_Error(
+				'rest_forbidden',
+				__( 'Accès non autorisé.', 'roi' ),
 				array( 'status' => 403 )
 			);
 		}

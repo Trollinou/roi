@@ -9,6 +9,8 @@ declare(strict_types=1);
 
 namespace ROI\API\REST;
 
+use ROI\Services\Html_Processor;
+use WP_Post;
 use WP_REST_Request;
 use WP_REST_Response;
 use WP_REST_Server;
@@ -51,6 +53,29 @@ class Contenu_Controller {
 	public function register_routes(): void {
 		register_rest_route(
 			$this->namespace,
+			'/' . $this->rest_base,
+			array(
+				array(
+					'methods'             => WP_REST_Server::READABLE,
+					'callback'            => array( $this, 'get_contenu_batch' ),
+					'permission_callback' => array( Permissions_Helper::class, 'check_apprentissage_access' ),
+					'args'                => array(
+						'ids' => array(
+							'description'       => __( 'Liste de 1 à 50 IDs de contenus (virgule-séparés ou tableau).', 'roi' ),
+							'required'          => true,
+							'validate_callback' => static function ( mixed $param ): bool {
+								$ids = self::parse_batch_ids( $param );
+								return count( $ids ) >= 1 && count( $ids ) <= 50;
+							},
+							'sanitize_callback' => static fn( mixed $param ): array => self::parse_batch_ids( $param ),
+						),
+					),
+				),
+			)
+		);
+
+		register_rest_route(
+			$this->namespace,
 			'/' . $this->rest_base . '/(?P<id>\d+)',
 			array(
 				array(
@@ -83,7 +108,7 @@ class Contenu_Controller {
 		$id   = (int) $request->get_param( 'id' );
 		$post = get_post( $id );
 
-		if ( ! $post || 'publish' !== $post->post_status || ! in_array( $post->post_type, array( 'roi_exercice', 'roi_lecon', 'roi_video' ), true ) ) {
+		if ( ! $post instanceof WP_Post || 'publish' !== $post->post_status || ! in_array( $post->post_type, array( 'roi_exercice', 'roi_lecon', 'roi_video' ), true ) ) {
 			return new WP_Error(
 				'rest_contenu_not_found',
 				__( 'Contenu non trouvé ou non publié.', 'roi' ),
@@ -91,6 +116,58 @@ class Contenu_Controller {
 			);
 		}
 
+		return rest_ensure_response( $this->build_contenu_payload( $post ) );
+	}
+
+	/**
+	 * Get a batch of up to 50 published content items with cache priming.
+	 *
+	 * @param WP_REST_Request $request The request object.
+	 * @return WP_REST_Response|WP_Error
+	 */
+	public function get_contenu_batch( WP_REST_Request $request ): WP_REST_Response|WP_Error {
+		$raw_ids = $request->get_param( 'ids' );
+		$ids     = is_array( $raw_ids ) ? self::parse_batch_ids( $raw_ids ) : array();
+
+		if ( empty( $ids ) || count( $ids ) > 50 ) {
+			return new WP_Error(
+				'invalid_contenu_ids',
+				__( 'Veuillez fournir entre 1 et 50 identifiants de contenu valides.', 'roi' ),
+				array( 'status' => 400 )
+			);
+		}
+
+		_prime_post_caches( $ids, true, true );
+
+		$items       = array();
+		$missing_ids = array();
+
+		foreach ( $ids as $id ) {
+			$post = get_post( $id );
+			if ( ! $post instanceof WP_Post || 'publish' !== $post->post_status || ! in_array( $post->post_type, array( 'roi_exercice', 'roi_lecon', 'roi_video' ), true ) ) {
+				$missing_ids[] = $id;
+				continue;
+			}
+
+			$items[] = $this->build_contenu_payload( $post );
+		}
+
+		return new WP_REST_Response(
+			array(
+				'items'       => $items,
+				'missing_ids' => $missing_ids,
+			),
+			200
+		);
+	}
+
+	/**
+	 * Builds the normalized payload for a single lesson, exercise, or video post.
+	 *
+	 * @param WP_Post $post Content post.
+	 * @return array<string, mixed>
+	 */
+	private function build_contenu_payload( WP_Post $post ): array {
 		$chapitre_nom     = '';
 		$chapitre_couleur = '';
 
@@ -104,7 +181,6 @@ class Contenu_Controller {
 		$is_exercice = 'roi_exercice' === $post->post_type;
 		$is_video    = 'roi_video' === $post->post_type;
 
-		$niveau_meta = '';
 		if ( $is_exercice ) {
 			$niveau_meta = get_post_meta( $post->ID, '_roi_exercice_niveau', true );
 		} elseif ( $is_video ) {
@@ -138,11 +214,46 @@ class Contenu_Controller {
 			$data['video_url']    = (string) get_post_meta( $post->ID, '_roi_video_url', true );
 			$data['video_id']     = (string) get_post_meta( $post->ID, '_roi_video_id', true );
 			$data['duree']        = (string) get_post_meta( $post->ID, '_roi_video_duree', true );
-			$data['contenu_html'] = apply_filters( 'the_content', $post->post_content );
+			$data['contenu_html'] = (string) apply_filters( 'the_content', $post->post_content );
 		} else {
-			$data['contenu_html'] = apply_filters( 'the_content', $post->post_content );
+			$contenu_html         = (string) apply_filters( 'the_content', $post->post_content );
+			$data['contenu_html'] = $contenu_html;
+			$data['media_urls']   = ( new Html_Processor() )->extract_media_urls( $contenu_html );
 		}
 
-		return rest_ensure_response( $data );
+		return $data;
+	}
+
+	/**
+	 * Parses a comma-separated string or array of IDs into unique positive integers.
+	 *
+	 * @param mixed $raw Raw ids parameter.
+	 * @return list<int>
+	 */
+	private static function parse_batch_ids( mixed $raw ): array {
+		$tokens = array();
+
+		if ( is_string( $raw ) ) {
+			$tokens = explode( ',', $raw );
+		} elseif ( is_array( $raw ) ) {
+			$tokens = $raw;
+		} else {
+			return array();
+		}
+
+		$ids = array();
+		foreach ( $tokens as $token ) {
+			$trimmed = is_string( $token ) ? trim( $token ) : $token;
+			if ( ! is_numeric( $trimmed ) ) {
+				return array();
+			}
+			$int_val = (int) $trimmed;
+			if ( $int_val <= 0 ) {
+				return array();
+			}
+			$ids[] = $int_val;
+		}
+
+		return array_values( array_unique( $ids ) );
 	}
 }

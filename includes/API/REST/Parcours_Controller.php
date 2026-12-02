@@ -10,6 +10,11 @@ declare(strict_types=1);
 namespace ROI\API\REST;
 
 use ROI\CPT\Chapitre_Taxonomy;
+use ROI\DTO\Device_Context_DTO;
+use ROI\Services\Offline\Catalog_Manifest_Service;
+use ROI\Services\Offline\Dame_Bridge_Service;
+use ROI\Services\Offline\Device_Auth_Service;
+use WP_Error;
 use WP_REST_Request;
 use WP_REST_Response;
 use WP_REST_Server;
@@ -82,6 +87,7 @@ class Parcours_Controller {
 		wp_cache_delete( 'roi_assigned_cours_count', 'roi_chess' );
 		wp_cache_delete( 'roi_assigned_elements_0', 'roi_chess' );
 		\ROI\Services\Progression\Group_Service::flush_group_progression_cache();
+		( new Catalog_Manifest_Service() )->invalidate_catalog_meta();
 	}
 
 	/**
@@ -111,6 +117,14 @@ class Parcours_Controller {
 					'methods'             => WP_REST_Server::READABLE,
 					'callback'            => array( $this, 'get_parcours' ),
 					'permission_callback' => array( Permissions_Helper::class, 'check_apprentissage_access' ),
+					'args'                => array(
+						'include_all_audiences' => array(
+							'type'              => 'boolean',
+							'required'          => false,
+							'default'           => false,
+							'sanitize_callback' => 'rest_sanitize_boolean',
+						),
+					),
 				),
 			)
 		);
@@ -225,8 +239,9 @@ class Parcours_Controller {
 					$item_id     = (int) $item['id'];
 					$item_status = get_post_status( $item_id );
 					if ( 'publish' === $item_status ) {
+						$raw_modified     = get_post_field( 'post_modified', $item_id );
 						$item['titre']    = html_entity_decode( (string) get_the_title( $item_id ), ENT_QUOTES | ENT_HTML5, 'UTF-8' );
-						$item['modified'] = (string) get_post_field( 'post_modified', $item_id );
+						$item['modified'] = is_string( $raw_modified ) ? $raw_modified : '';
 						$playlist[]       = $item;
 					}
 				}
@@ -242,6 +257,8 @@ class Parcours_Controller {
 				$chapitre_couleur = (string) get_term_meta( $term->term_id, '_roi_chapitre_couleur', true );
 			}
 
+			$course_modified = '' !== (string) $post->post_modified_gmt ? (string) $post->post_modified_gmt : (string) $post->post_modified;
+
 			$courses_data[] = array(
 				'id'               => $post_id,
 				'titre'            => html_entity_decode( (string) $post->post_title, ENT_QUOTES | ENT_HTML5, 'UTF-8' ),
@@ -250,6 +267,7 @@ class Parcours_Controller {
 				'chapitre_nom'     => $chapitre_nom,
 				'chapitre_couleur' => $chapitre_couleur,
 				'ordre'            => $ordre,
+				'modified'         => $course_modified,
 				'audience_type'    => $audience_type,
 				'target_groups'    => $target_groups,
 				'target_members'   => $target_members,
@@ -286,23 +304,46 @@ class Parcours_Controller {
 	 * Get courses structure and playlists.
 	 *
 	 * @param WP_REST_Request $request The request object.
-	 * @return WP_REST_Response
+	 * @return WP_REST_Response|WP_Error
 	 */
-	public function get_parcours( WP_REST_Request $request ): WP_REST_Response {
-		$user                = wp_get_current_user();
-		$roles               = (array) $user->roles;
-		$is_trainer_or_admin = in_array( 'administrator', $roles, true ) || in_array( 'entraineur', $roles, true );
+	public function get_parcours( WP_REST_Request $request ): WP_REST_Response|WP_Error {
+		$device                = Device_Auth_Service::get_device_from_request( $request );
+		$include_all_audiences = (bool) $request->get_param( 'include_all_audiences' );
+		$is_club_device        = ( $device instanceof Device_Context_DTO ) && $device->is_club();
+		$is_trainer_or_admin   = ( null === $device ) && Permissions_Helper::is_trainer_or_admin();
 
-		// Identifier l'adhérent actif via l'en-tête X-Selected-Identity ou le compte utilisateur.
+		if ( $include_all_audiences && ! $is_trainer_or_admin && ! $is_club_device ) {
+			return new WP_Error(
+				'rest_forbidden',
+				__( 'Accès non autorisé à la liste complète des audiences.', 'roi' ),
+				array( 'status' => 403 )
+			);
+		}
+
+		$user               = wp_get_current_user();
 		$selected_identity  = (string) $request->get_header( 'X-Selected-Identity' );
 		$active_adherent_id = 0;
+
 		if ( ! empty( $selected_identity ) && str_starts_with( $selected_identity, 'member_' ) ) {
 			$active_adherent_id = (int) str_replace( 'member_', '', $selected_identity );
 		} elseif ( ! empty( $selected_identity ) && is_numeric( $selected_identity ) ) {
 			$active_adherent_id = (int) $selected_identity;
 		}
 
-		if ( $active_adherent_id <= 0 && $user->ID > 0 ) {
+		if ( $device instanceof Device_Context_DTO ) {
+			if ( $active_adherent_id > 0 && ! Permissions_Helper::can_access_member_in_context( $active_adherent_id, $device ) ) {
+				$active_adherent_id = 0;
+			}
+			if ( $active_adherent_id <= 0 && $device->is_individual() ) {
+				$linked_ids = ( new Dame_Bridge_Service() )->get_active_member_ids_for_individual(
+					$device->activated_by_user_id,
+					$device->activation_email
+				);
+				if ( ! empty( $linked_ids ) ) {
+					$active_adherent_id = $linked_ids[0];
+				}
+			}
+		} elseif ( $active_adherent_id <= 0 && $user->ID > 0 ) {
 			$meta_adh = get_user_meta( $user->ID, '_dame_adherent_id', true );
 			if ( ! empty( $meta_adh ) && is_numeric( $meta_adh ) ) {
 				$active_adherent_id = (int) $meta_adh;
@@ -318,8 +359,9 @@ class Parcours_Controller {
 			}
 		}
 
-		$raw_courses = $this->get_raw_courses();
-		$cours       = array();
+		$raw_courses      = $this->get_raw_courses();
+		$cours            = array();
+		$unfiltered_views = $is_trainer_or_admin || ( $include_all_audiences && $is_club_device );
 
 		foreach ( $raw_courses as $item ) {
 			$audience_type          = $item['audience_type'];
@@ -329,7 +371,7 @@ class Parcours_Controller {
 			$unlocked_by_assignment = false;
 
 			// Audience verification.
-			if ( ! $is_trainer_or_admin ) {
+			if ( ! $unfiltered_views ) {
 				if ( 'restricted' === $audience_type ) {
 					$in_group  = ! empty( array_intersect( $student_group_ids, $target_groups ) );
 					$is_member = ( $active_adherent_id > 0 && in_array( $active_adherent_id, $target_members, true ) );
@@ -350,6 +392,9 @@ class Parcours_Controller {
 			$cours[] = $item;
 		}
 
-		return new WP_REST_Response( $cours, 200 );
+		$response = new WP_REST_Response( $cours, 200 );
+		$response->header( 'X-ROI-Catalog-Version', ( new Catalog_Manifest_Service() )->get_catalog_version() );
+
+		return $response;
 	}
 }

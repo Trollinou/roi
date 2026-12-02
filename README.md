@@ -62,6 +62,7 @@ Ce plugin nécessite que le plugin **DAME** soit installé et activé. Le plugin
 ### Administration
 
 *   **Sauvegarde et Restauration ISO du Contenu :** Une page d'administration dédiée pour exporter l'ensemble des données d'apprentissage (leçons, exercices, cours, vidéos, parties, chapitres, configurations et progressions) dans un fichier `.json.gz` et le restaurer en conservant strictement les identifiants d'origine (duplication ISO parfaite entre production et qualification). Intégration automatique au batch quotidien de sauvegarde par email de DAME.
+*   **Appareils Hors-Ligne (EEA) :** Page d'administration dédiée (`ROI > Appareils Hors-Ligne`) pour partager l'URL `/eea/` avec QR Code SVG généré localement (prêt à imprimer, zéro appel externe), générer des codes d'appairage Club à usage unique (15 min), consulter/révoquer les postes enregistrés (avec option *final flush*), définir `roi_min_required_eea_version` et forcer une resynchronisation complète du catalogue.
 *   **Composants de Saisie Unifiés (`FenInput` & `PgnInput`) :**
     *   **Smart Paste PGN sur `FenInput` :** Possibilité de coller directement un export PGN complet Lichess dans n'importe quel champ FEN sans ouvrir l'éditeur modal. Extraction automatique de la FEN, de l'orientation et des formes graphiques (`[%cal]` / `[%csl]`) avec feedback visuel immédiat.
     *   **Gestionnaire de Séquences `PgnInput` & Prévisualisation Instantanée :** Zone de saisie rapide PGN avec validation de syntaxe en direct (`checkPgnStatus`), support des annotations et ouverture de la modale d'édition `RoiPgnEditor`. Affichage et synchronisation SVG instantanés des flèches et cercles dès le collage direct dans les prévisualisations interactives (Type 14, Type 3, Type 4, Type 7).
@@ -114,13 +115,14 @@ Le plugin expose plusieurs points de terminaison REST sous le namespace `/wp-jso
         ```
 
 ### 2. Parties
-*   **Enregistrer une partie :** `POST /wp-json/roi/v1/games`
-    *   **Description :** Enregistre une partie jouée depuis la PWA (authentification requise).
-    *   **Paramètres :** `member_id` (int), `difficulty_level` (int), `hints_count` (int), `takebacks_count` (int), `pgn` (string), `duration` (int), `game_date` (string).
+*   **Enregistrer une ou plusieurs parties :** `POST /wp-json/roi/v1/games`
+    *   **Description :** Enregistre une partie unitaire (session WP/JWT ou `X-ROI-Device-Token`) avec idempotence optionnelle `client_uuid` (`_roi_game_client_uuid`), ou un lot hors-ligne `games[]` (`1` à `50` parties).
+    *   **Paramètres unitaires :** `member_id` (int), `difficulty_level` (int), `hints_count` (int), `takebacks_count` (int), `pgn` (string), `duration` (int), `game_date` (string), `client_uuid` (string, optionnel).
+*   **Lister les parties :** `GET /wp-json/roi/v1/games` (session WP/JWT uniquement, refusé aux jetons d'appareil).
 
 ### 3. Contenus Pédagogiques (Exercices, Leçons, Vidéos)
 *   **Contenu individuel :** `GET /wp-json/roi/v1/contenu/<id>`
-    *   **Description :** Récupère les détails unifiés d'un exercice, d'une leçon ou d'une vidéo avec date de modification (`modified`) pour synchronisation client.
+    *   **Description :** Récupère les détails unifiés d'un exercice, d'une leçon (avec `media_urls` extraites via `WP_HTML_Tag_Processor`) ou d'une vidéo avec date de modification (`modified`) pour synchronisation client.
     *   **Format de réponse :**
         ```json
         {
@@ -135,14 +137,26 @@ Le plugin expose plusieurs points de terminaison REST sous le namespace `/wp-jso
           "config": { ... }
         }
         ```
+*   **Lot de contenus :** `GET /wp-json/roi/v1/contenu?ids=12,15,18` (`1` à `50` IDs uniques ; retourne `{ items, missing_ids }`).
 
 ### 4. Parcours & Progression
 *   **Catalogue des cours :** `GET /wp-json/roi/v1/parcours`
-    *   **Description :** Récupère la liste des cours et playlists ordonnés, filtrés automatiquement selon le profil et les groupes de l'élève (avec indicateurs `is_assigned`, `unlocked_by_assignment` et date `modified` sur chaque élément de playlist).
+    *   **Description :** Récupère la liste des cours et playlists ordonnés, filtrés automatiquement selon le profil et les groupes de l'élève (avec indicateurs `is_assigned`, `unlocked_by_assignment`, `modified` et en-tête HTTP `X-ROI-Catalog-Version`). En mode `club` (ou entraîneur/admin), `include_all_audiences=1` retourne tous les cours publiés avec leurs règles d'audience.
+*   **Profils & progressions hors-ligne (`EEA`) :** `GET /wp-json/roi/v1/progression?scope=device`
+    *   **Description :** Retourne `{ profiles: OfflineMinimizedProfile[] }` (projection minimisée RGPD : aucune adresse email, téléphone, date de naissance ni représentant légal) depuis `{$wpdb->prefix}roi_progression`.
+*   **Enregistrement par lots (`EEA`) :** `POST /wp-json/roi/v1/progression`
+    *   **Description :** Supporte le mode unitaire (compatible adhérents sans compte WordPress via `member_id`) et le mode batch `events[]` (`1` à `200` événements) idempotent (`client_event_uuid`) avec arbitrage du watermark `reset_at` (`stale_after_reset`).
 *   **Assigner ou retirer un cours :** `POST /wp-json/roi/v1/progression/assigner-cours`
     *   **Description :** Permet à un entraîneur d'assigner ou retirer un cours à un élève (`adherent_id`, `cours_id`, `action: 'assign' | 'unassign'`).
 *   **Groupes d'entraînement :** `GET /wp-json/roi/v1/progression/groupes`
     *   **Description :** Récupère la liste des groupes d'entraînement (`dame_group`) avec le nombre d'élèves rattachés.
+
+### 5. Appareils Hors-Ligne (`EEA`)
+Authentification par en-tête `X-ROI-Device-Token` (et `X-ROI-Device-Id` optionnel si omis, rejeté en `403` si divergent) :
+*   **Activer depuis session WP/JWT :** `POST /wp-json/roi/v1/devices/activate` (`individual` pour tout rôle autorisé, `club` réservé aux entraîneurs/administrateurs).
+*   **Appairer un poste Club :** `POST /wp-json/roi/v1/devices/pair` (code court 8 caractères à usage unique, rate-limit strict IP 5 essais / 15 min → `429`).
+*   **Manifeste différentiel léger :** `GET /wp-json/roi/v1/devices/manifest?since_catalog=...&ack_catalog=...` (`< 5 Ko`, delta calculé sur ring buffer de 20 snapshots).
+*   **Administration entraîneur/admin :** `GET /wp-json/roi/v1/devices`, `DELETE /wp-json/roi/v1/devices/{uuid}` (révocation avec `allow_final_flush`), `POST /wp-json/roi/v1/devices/pairing-codes` (TTL 15 min), et `POST /wp-json/roi/v1/devices/catalog/force-reset` (forçage `full_reset_required`).
 
 ## Comment Utiliser
 
@@ -192,10 +206,12 @@ Le plugin est organisé dans les répertoires principaux suivants :
 
 Le build complet compile les blocs Gutenberg, les scripts d'administration en TypeScript et les modules SCSS (avec génération RTL) :
 ```bash
-npm run build       # Compile blocks, JS TS et SCSS/CSS
-npm run build:css   # Compile spécifiquement les modules SCSS et variantes RTL
-npm run typecheck   # Vérification des types TypeScript
-npm run lint        # Validation ESLint
+npm run build        # Compile blocks, JS TS et SCSS/CSS
+npm run build:css    # Compile spécifiquement les modules SCSS et variantes RTL
+npm run typecheck    # Vérification des types TypeScript
+npm run lint         # Validation ESLint
+npm test             # Suite de tests unitaires Vitest
+vendor/bin/phpunit   # Suite de tests PHPUnit (API hors-ligne & progression)
 ```
 
 ## Changelog

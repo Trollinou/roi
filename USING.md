@@ -250,3 +250,25 @@ Les administrateurs peuvent configurer les rôles autorisés à accéder au modu
   }
   ```
 
+## Mode Hors-Ligne & Appareils EEA
+
+L'écran **ROI > Appareils Hors-Ligne** (accessible aux rôles `administrator` et `entraineur`) centralise la gestion des postes utilisant la PWA autonome **EEA** (`/eea/`).
+
+### 1. Partager & Installer EEA (QR Code local)
+* Affiche l'URL publique de l'application (`home_url( '/eea/' )`, personnalisable via le filtre `dame_pwa_eea_slug`) avec un bouton **Copier**.
+* Génère localement un **QR Code SVG vectoriel** (zéro appel réseau externe) et fournit un bouton **Imprimer** mettant en page uniquement le QR Code et l'adresse pour affichage en salle du club.
+
+### 2. Appairer un poste du Club sans mot de passe
+* Dans **Générateur de code d'appairage Club**, saisissez éventuellement le nom suggéré du poste (ex. `PC Salle 2`) puis cliquez sur **Générer un code (15 min)**.
+* Saisissez ce code court à 8 caractères (sans caractères ambigus `0/O/1/I`) dans l'écran d'activation de `EEA`. Il est strictement à usage unique et protégé contre le brute-force (max 5 essais erronés / 15 min par IP).
+
+### 3. Révocation & Fin de saison
+* Le tableau **Appareils enregistrés** permet de suivre la dernière synchronisation et la version de catalogue de chaque poste.
+* Cliquer sur **Révoquer** invalide immédiatement le jeton (`403 roi_device_revoked`). Cochez *Autoriser un dernier envoi avant verrouillage* si vous souhaitez laisser un appareil sain remonter ses dernières validations avant sa purge locale.
+* La résolution des adhérents actifs repose sur le contrat `DAME` (`docs/spec-dame-offline-season-contract.md`), incluant la fenêtre FFE de chevauchement de saison **`07-01` → `09-30`**.
+
+### 4. Maintenance & Version minimale
+* **Version minimale requise de EEA** : stockée dans l'option `roi_min_required_eea_version` (`autoload => false`) et exposée par `GET /wp-json/roi/v1/devices/manifest`.
+* **Forcer la resynchronisation complète du catalogue** : en cas d'incohérence détectée dans la base locale des appareils, ce bouton incrémente l'époque du catalogue (`catalog_epoch`) et purge l'historique différentiel afin d'imposer `full_reset_required: true` au prochain manifeste.
+
+

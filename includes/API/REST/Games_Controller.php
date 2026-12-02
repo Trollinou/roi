@@ -9,6 +9,9 @@ declare(strict_types=1);
 
 namespace ROI\API\REST;
 
+use ROI\DTO\Device_Context_DTO;
+use ROI\Services\Games\Game_Service;
+use ROI\Services\Offline\Device_Auth_Service;
 use WP_Query;
 use WP_REST_Request;
 use WP_REST_Response;
@@ -102,7 +105,7 @@ class Games_Controller {
 						'pgn'              => array(
 							'description'       => __( 'Notation PGN de la partie.', 'roi' ),
 							'type'              => 'string',
-							'required'          => true,
+							'required'          => false,
 							'validate_callback' => static function ( $param ): bool {
 								return is_string( $param ) && '' !== trim( $param );
 							},
@@ -126,6 +129,43 @@ class Games_Controller {
 								return is_string( $param ) && false !== strtotime( $param );
 							},
 							'sanitize_callback' => 'sanitize_text_field',
+						),
+						'client_uuid'      => array(
+							'description'       => __( 'UUID client idempotent pour éviter les doublons hors-ligne.', 'roi' ),
+							'type'              => 'string',
+							'required'          => false,
+							'validate_callback' => static function ( $param ): bool {
+								return is_string( $param ) && '' !== trim( $param ) && strlen( trim( $param ) ) <= 64;
+							},
+							'sanitize_callback' => 'sanitize_text_field',
+						),
+						'games'            => array(
+							'description'       => __( 'Lot de 1 à 50 parties jouées hors-ligne.', 'roi' ),
+							'type'              => 'array',
+							'required'          => false,
+							'validate_callback' => static function ( mixed $param ): bool {
+								if ( ! is_array( $param ) || empty( $param ) || count( $param ) > 50 ) {
+									return false;
+								}
+								foreach ( $param as $item ) {
+									if ( ! is_array( $item ) ) {
+										return false;
+									}
+									if (
+										empty( $item['client_uuid'] )
+										|| ! is_string( $item['client_uuid'] )
+										|| empty( $item['member_id'] )
+										|| ! is_numeric( $item['member_id'] )
+										|| (int) $item['member_id'] <= 0
+										|| empty( $item['pgn'] )
+										|| ! is_string( $item['pgn'] )
+										|| '' === trim( $item['pgn'] )
+									) {
+										return false;
+									}
+								}
+								return true;
+							},
 						),
 					),
 				),
@@ -168,30 +208,35 @@ class Games_Controller {
 	}
 
 	/**
-	 * Permission callback for the endpoint.
+	 * Permission callback for the POST /games endpoint (WP/JWT session or Device Token).
 	 *
+	 * @param WP_REST_Request $request Incoming request.
 	 * @return bool|WP_Error
 	 */
-	public function save_game_permissions_check(): bool|WP_Error {
-		return Permissions_Helper::check_apprentissage_access();
+	public function save_game_permissions_check( WP_REST_Request $request ): bool|WP_Error {
+		return Permissions_Helper::check_apprentissage_access( $request );
 	}
 
 	/**
-	 * Saves a chess game played in the PWA.
+	 * Saves one game or a batch of offline games played in the PWA.
 	 *
 	 * @param WP_REST_Request $request The request object.
 	 * @return WP_REST_Response|WP_Error
 	 */
 	public function save_game( WP_REST_Request $request ): WP_REST_Response|WP_Error {
+		$device         = Device_Auth_Service::get_device_from_request( $request );
+		$current_user   = wp_get_current_user();
+		$author_user_id = ( $device instanceof Device_Context_DTO ) ? $device->activated_by_user_id : (int) $current_user->ID;
+		$game_service   = new Game_Service();
+		$batch_games    = $request->get_param( 'games' );
+
+		if ( is_array( $batch_games ) && ! empty( $batch_games ) ) {
+			$results = $game_service->record_batch_games( $batch_games, $device, $author_user_id );
+			return new WP_REST_Response( array( 'results' => $results ), 200 );
+		}
+
 		$member_id         = (int) $request->get_param( 'member_id' );
 		$selected_identity = (string) $request->get_header( 'X-Selected-Identity' );
-		$current_user      = wp_get_current_user();
-		$difficulty_level  = (int) $request->get_param( 'difficulty_level' );
-		$hints_count       = (int) $request->get_param( 'hints_count' );
-		$takebacks_count   = (int) $request->get_param( 'takebacks_count' );
-		$pgn               = sanitize_textarea_field( (string) $request->get_param( 'pgn' ) );
-		$duration          = (int) $request->get_param( 'duration' );
-		$game_date_raw     = sanitize_text_field( (string) $request->get_param( 'game_date' ) );
 
 		// 1. Si member_id absent ou 0, déduction depuis l'en-tête X-Selected-Identity.
 		if ( $member_id <= 0 && ! empty( $selected_identity ) ) {
@@ -203,120 +248,43 @@ class Games_Controller {
 		}
 
 		// 2. Repli éventuel sur le lien adhérent du compte WordPress (_dame_adherent_id).
-		if ( $member_id <= 0 && $current_user->ID > 0 ) {
+		if ( $member_id <= 0 && null === $device && $current_user->ID > 0 ) {
 			$meta_adh = (int) get_user_meta( $current_user->ID, '_dame_adherent_id', true );
 			if ( $meta_adh > 0 ) {
 				$member_id = $meta_adh;
 			}
 		}
 
-		// 3. Validation des permissions selon le cas (Adhérent CPT vs Admin wp_virtual).
-		$player_name = (string) $current_user->display_name;
-
-		if ( $member_id > 0 ) {
-			$member = get_post( $member_id );
-			if ( ! $member || 'adherent' !== $member->post_type ) {
-				return new WP_Error( 'member_not_found', __( 'Membre non trouvé.', 'roi' ), array( 'status' => 404 ) );
-			}
-			if ( ! Permissions_Helper::can_access_member( $member_id ) ) {
-				return new WP_Error( 'rest_forbidden', __( 'Accès refusé pour ce membre.', 'roi' ), array( 'status' => 403 ) );
-			}
-			$player_name = (string) $member->post_title;
-		} elseif ( ! Permissions_Helper::is_trainer_or_admin() ) {
-			// Si member_id est 0, seuls les administrateurs et entraîneurs sont autorisés.
-			return new WP_Error( 'invalid_member', __( 'ID de membre invalide.', 'roi' ), array( 'status' => 400 ) );
-		}
-
-		// Contrôle anti-doublons rapide : comparer le PGN sur les 5 dernières parties du membre uniquement (évite un JOIN SQL sur LONGTEXT _roi_pgn).
-		$recent_game_ids = get_posts(
+		$result = $game_service->record_single_game(
 			array(
-				'post_type'      => 'roi_partie',
-				'posts_per_page' => 5,
-				'fields'         => 'ids',
-				'no_found_rows'  => true,
-				'orderby'        => 'ID',
-				'order'          => 'DESC',
-				// phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query
-				'meta_query'     => array(
-					array(
-						'key'   => '_roi_member_id',
-						'value' => $member_id,
-						'type'  => 'NUMERIC',
-					),
-				),
-			)
-		);
-
-		if ( ! empty( $recent_game_ids ) ) {
-			update_meta_cache( 'post', $recent_game_ids );
-			foreach ( $recent_game_ids as $recent_id ) {
-				$existing_pgn = (string) get_post_meta( (int) $recent_id, '_roi_pgn', true );
-				if ( trim( $existing_pgn ) === trim( $pgn ) ) {
-					return rest_ensure_response(
-						array(
-							'success' => true,
-							'id'      => (int) $recent_id,
-							'message' => __( 'Partie déjà enregistrée.', 'roi' ),
-						)
-					);
-				}
-			}
-		}
-
-		// Formater la date fournie ou repli sur l'instant présent.
-		$timestamp = ! empty( $game_date_raw ) && is_string( $game_date_raw ) && false !== strtotime( $game_date_raw )
-			? (int) strtotime( $game_date_raw )
-			: time();
-
-		$post_date     = (string) wp_date( 'Y-m-d H:i:s', $timestamp ); // Heure locale du site.
-		$post_date_gmt = (string) gmdate( 'Y-m-d H:i:s', $timestamp );  // Heure UTC.
-		$date_str      = (string) wp_date( 'd/m/Y H:i', $timestamp );   // Titre formaté directement sans double décalage.
-
-		// 4. Titre de la partie adapté.
-		$post_title = sprintf( 'Partie de %s - %s', $player_name, $date_str );
-
-		$post_id = wp_insert_post(
-			array(
-				'post_type'     => 'roi_partie',
-				'post_status'   => 'publish',
-				'post_title'    => $post_title,
-				'post_content'  => '',
-				'post_author'   => $current_user->ID,
-				'post_date'     => $post_date,
-				'post_date_gmt' => $post_date_gmt,
+				'member_id'        => $member_id,
+				'difficulty_level' => (int) $request->get_param( 'difficulty_level' ),
+				'hints_count'      => (int) $request->get_param( 'hints_count' ),
+				'takebacks_count'  => (int) $request->get_param( 'takebacks_count' ),
+				'duration'         => (int) $request->get_param( 'duration' ),
+				'pgn'              => (string) $request->get_param( 'pgn' ),
+				'game_date'        => (string) $request->get_param( 'game_date' ),
+				'client_uuid'      => (string) $request->get_param( 'client_uuid' ),
 			),
-			true
+			$device,
+			$author_user_id,
+			(string) $current_user->display_name
 		);
 
-		if ( is_wp_error( $post_id ) || 0 === $post_id ) {
-			return new WP_Error( 'db_error', __( 'Erreur lors de l\'enregistrement en base de données.', 'roi' ), array( 'status' => 500 ) );
+		if ( is_wp_error( $result ) ) {
+			return $result;
 		}
 
-		// Sauvegarde des métadonnées avec préfixe _roi_.
-		update_post_meta( $post_id, '_roi_member_id', $member_id );
-		update_post_meta( $post_id, '_roi_difficulty_level', $difficulty_level );
-		update_post_meta( $post_id, '_roi_hints_count', $hints_count );
-		update_post_meta( $post_id, '_roi_takebacks_count', $takebacks_count );
-		update_post_meta( $post_id, '_roi_pgn', $pgn );
-		update_post_meta( $post_id, '_roi_game_duration', $duration );
-		update_post_meta( $post_id, '_roi_game_date', $post_date );
-
-		return rest_ensure_response(
-			array(
-				'success' => true,
-				'id'      => $post_id,
-				'message' => __( 'Partie enregistrée avec succès.', 'roi' ),
-			)
-		);
+		return rest_ensure_response( $result );
 	}
 
 	/**
-	 * Permission callback for reading games list.
+	 * Permission callback for reading games list (WP/JWT session only; Device Tokens refused).
 	 *
 	 * @return bool|WP_Error
 	 */
 	public function get_games_permissions_check(): bool|WP_Error {
-		return Permissions_Helper::check_apprentissage_access();
+		return Permissions_Helper::check_session_apprentissage_access();
 	}
 
 	/**

@@ -9,6 +9,9 @@ declare(strict_types=1);
 
 namespace ROI\Services\Progression;
 
+use ROI\DTO\Device_Context_DTO;
+use ROI\Services\Offline\Dame_Bridge_Service;
+use WP_Post;
 use WP_User;
 use WP_User_Query;
 use WP_Error;
@@ -128,9 +131,15 @@ class Group_Service {
 		}
 
 		// Pré-chargement groupé des posts adhérents, de leurs métadonnées et de leurs termes dame_group (élimine le N+1).
-		if ( ! empty( $all_adherent_ids ) ) {
-			_prime_post_caches( array_values( array_unique( $all_adherent_ids ) ), true, true );
+		$unique_adherent_ids = array_values( array_unique( $all_adherent_ids ) );
+		if ( ! empty( $unique_adherent_ids ) ) {
+			_prime_post_caches( $unique_adherent_ids, true, true );
 		}
+
+		$progression_service = new Progression_Service();
+		$table_progress_map  = ! empty( $unique_adherent_ids )
+			? $progression_service->obtenir_progression_membres_batch( $unique_adherent_ids )
+			: array();
 
 		foreach ( $users as $user ) {
 			if ( ! ( $user instanceof WP_User ) || empty( $user_prog_keys[ $user->ID ] ) ) {
@@ -143,12 +152,31 @@ class Group_Service {
 				$meta_entries     = get_user_meta( $user->ID, $key, false );
 				$elements_valides = array();
 				$details          = array();
+				$key_member_id    = Progression_Service::extract_member_id_from_meta_key( $key );
+				$reset_watermark  = ( $key_member_id > 0 && isset( $table_progress_map[ $key_member_id ] ) )
+					? $table_progress_map[ $key_member_id ]['reset_watermark_at']
+					: null;
+				$reset_ts         = null !== $reset_watermark ? strtotime( $reset_watermark ) : false;
+
+				if ( $key_member_id > 0 && isset( $table_progress_map[ $key_member_id ] ) ) {
+					$elements_valides = $table_progress_map[ $key_member_id ]['elements_valides'];
+					$details          = $table_progress_map[ $key_member_id ]['details'];
+				}
 
 				if ( is_array( $meta_entries ) ) {
 					foreach ( $meta_entries as $entry ) {
 						if ( is_array( $entry ) && isset( $entry['element_id'] ) ) {
 							$elem_id = (int) $entry['element_id'];
-							if ( $elem_id > 0 ) {
+							if ( $elem_id <= 0 ) {
+								continue;
+							}
+							if ( false !== $reset_ts ) {
+								$entry_ts = isset( $entry['date'] ) ? strtotime( (string) $entry['date'] ) : false;
+								if ( false !== $entry_ts && $entry_ts < $reset_ts ) {
+									continue;
+								}
+							}
+							if ( ! isset( $details[ $elem_id ] ) ) {
 								$elements_valides[]  = $elem_id;
 								$details[ $elem_id ] = array(
 									'date'       => isset( $entry['date'] ) ? (string) $entry['date'] : '',
@@ -300,26 +328,160 @@ class Group_Service {
 			return false;
 		}
 
-		$meta_entries = get_user_meta( $student_id, $meta_key, false );
-		$deleted_any  = false;
+		$member_id   = Progression_Service::extract_member_id_from_meta_key( $meta_key );
+		$reset_table = false;
+		if ( $member_id > 0 ) {
+			$reset_table = ( new Progression_Service() )->reset_member_elements( $member_id, $playlist_ids );
+		}
 
-		if ( is_array( $meta_entries ) ) {
-			foreach ( $meta_entries as $entry ) {
-				if ( is_array( $entry ) && isset( $entry['element_id'] ) ) {
-					$elem_id = (int) $entry['element_id'];
-					if ( in_array( $elem_id, $playlist_ids, true ) ) {
-						delete_user_meta( $student_id, $meta_key, $entry );
-						$deleted_any = true;
+		$deleted_any = false;
+		if ( $student_id > 0 ) {
+			$meta_entries = get_user_meta( $student_id, $meta_key, false );
+			if ( is_array( $meta_entries ) ) {
+				foreach ( $meta_entries as $entry ) {
+					if ( is_array( $entry ) && isset( $entry['element_id'] ) ) {
+						$elem_id = (int) $entry['element_id'];
+						if ( in_array( $elem_id, $playlist_ids, true ) ) {
+							delete_user_meta( $student_id, $meta_key, $entry );
+							$deleted_any = true;
+						}
 					}
 				}
 			}
 		}
 
-		if ( $deleted_any ) {
+		if ( $deleted_any || $reset_table ) {
 			self::flush_group_progression_cache();
 		}
 
 		return true;
+	}
+
+	/**
+	 * Returns strictly GDPR-minimized profiles with merged progression and reset watermarks
+	 * for an authenticated offline EEA device (GET /progression?scope=device).
+	 *
+	 * @param Device_Context_DTO $device Authenticated device context.
+	 * @return list<array{
+	 *     member_id: int,
+	 *     nom: string,
+	 *     prenom: string,
+	 *     display_name: string,
+	 *     groups: list<array{id: int, name: string, slug: string}>,
+	 *     assigned_course_ids: list<int>,
+	 *     elements_valides: list<int>,
+	 *     reset_watermark_at: ?string
+	 * }>
+	 */
+	public function obtenir_profils_appareil( Device_Context_DTO $device ): array {
+		$bridge     = new Dame_Bridge_Service();
+		$groups_map = $bridge->get_active_members_groups_map( true );
+
+		if ( $device->is_club() ) {
+			$member_ids = array_map( 'intval', array_keys( $groups_map ) );
+		} else {
+			$linked_ids = $bridge->get_active_member_ids_for_individual(
+				$device->activated_by_user_id,
+				$device->activation_email
+			);
+			$member_ids = array();
+			foreach ( $linked_ids as $lid ) {
+				if ( isset( $groups_map[ $lid ] ) ) {
+					$member_ids[] = $lid;
+				}
+			}
+		}
+
+		if ( empty( $member_ids ) ) {
+			return array();
+		}
+
+		sort( $member_ids, SORT_NUMERIC );
+		_prime_post_caches( $member_ids, true, false );
+
+		$restricted_courses_query = get_posts(
+			array(
+				'post_type'      => 'roi_cours',
+				'post_status'    => 'publish',
+				'posts_per_page' => -1,
+				'no_found_rows'  => true,
+				// phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query
+				'meta_query'     => array(
+					array(
+						'key'   => '_roi_cours_audience_type',
+						'value' => 'restricted',
+					),
+				),
+			)
+		);
+
+		if ( ! empty( $restricted_courses_query ) ) {
+			update_meta_cache( 'post', wp_list_pluck( $restricted_courses_query, 'ID' ) );
+		}
+
+		$restricted_courses = array();
+		foreach ( $restricted_courses_query as $c_post ) {
+			if ( ! $c_post instanceof WP_Post ) {
+				continue;
+			}
+			$raw_groups  = get_post_meta( $c_post->ID, '_roi_cours_target_groups', true );
+			$c_groups    = ( is_string( $raw_groups ) && '' !== $raw_groups ) ? json_decode( $raw_groups, true ) : array();
+			$raw_members = get_post_meta( $c_post->ID, '_roi_cours_target_members', true );
+			$c_members   = ( is_string( $raw_members ) && '' !== $raw_members ) ? json_decode( $raw_members, true ) : array();
+
+			$restricted_courses[] = array(
+				'id'      => (int) $c_post->ID,
+				'groups'  => is_array( $c_groups ) ? array_map( 'intval', $c_groups ) : array(),
+				'members' => is_array( $c_members ) ? array_map( 'intval', $c_members ) : array(),
+			);
+		}
+
+		$progress_map = ( new Progression_Service() )->obtenir_progression_membres_batch( $member_ids );
+		$profiles     = array();
+
+		foreach ( $member_ids as $member_id ) {
+			$adh_post   = get_post( $member_id );
+			$first_name = (string) get_post_meta( $member_id, '_dame_first_name', true );
+			$prenom     = '' !== $first_name ? $first_name : (string) get_post_meta( $member_id, '_dame_prenom', true );
+			$last_name  = (string) get_post_meta( $member_id, '_dame_last_name', true );
+			$birth_name = (string) get_post_meta( $member_id, '_dame_birth_name', true );
+			$nom        = '' !== $last_name ? $last_name : ( '' !== $birth_name ? $birth_name : (string) get_post_meta( $member_id, '_dame_nom', true ) );
+
+			$display_name = trim( $prenom . ' ' . $nom );
+			if ( '' === $display_name && $adh_post instanceof WP_Post ) {
+				$display_name = (string) $adh_post->post_title;
+				$prenom       = $display_name;
+			}
+
+			$student_groups      = $groups_map[ $member_id ] ?? array();
+			$group_ids           = array_column( $student_groups, 'id' );
+			$assigned_course_ids = array();
+
+			foreach ( $restricted_courses as $rc ) {
+				if ( in_array( $member_id, $rc['members'], true ) || ! empty( array_intersect( $group_ids, $rc['groups'] ) ) ) {
+					$assigned_course_ids[] = $rc['id'];
+				}
+			}
+
+			$prog = $progress_map[ $member_id ] ?? array(
+				'elements_valides'   => array(),
+				'reset_watermark_at' => null,
+			);
+
+			// Strict GDPR projection: never expose email, phone, address, birth date, or legal rep.
+			$profiles[] = array(
+				'member_id'           => $member_id,
+				'nom'                 => $nom,
+				'prenom'              => $prenom,
+				'display_name'        => $display_name,
+				'groups'              => $student_groups,
+				'assigned_course_ids' => $assigned_course_ids,
+				'elements_valides'    => $prog['elements_valides'],
+				'reset_watermark_at'  => $prog['reset_watermark_at'],
+			);
+		}
+
+		return $profiles;
 	}
 
 	/**

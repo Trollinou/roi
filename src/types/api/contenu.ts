@@ -26,6 +26,7 @@ export interface ContenuExerciceResponse extends BaseContenuResponse {
 export interface ContenuLeconResponse extends BaseContenuResponse {
   post_type: 'roi_lecon';
   contenu_html: string;
+  media_urls?: string[];
 }
 
 export interface ContenuVideoResponse extends BaseContenuResponse {
