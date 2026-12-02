@@ -11,6 +11,7 @@ namespace ROI\Services\Progression;
 
 use ROI\API\REST\Permissions_Helper;
 use ROI\DTO\Device_Context_DTO;
+use ROI\Services\Offline\Dame_Bridge_Service;
 use WP_Post;
 
 /**
@@ -288,6 +289,8 @@ class Progression_Service {
 			}
 		}
 
+		$this->merge_legacy_usermeta_into_batch( $result, $clean_ids, $max_reset_ts );
+
 		foreach ( $result as $mid => $entry ) {
 			$result[ $mid ]['elements_valides'] = array_values( array_unique( $entry['elements_valides'] ) );
 			if ( isset( $max_reset_ts[ $mid ] ) ) {
@@ -296,6 +299,124 @@ class Progression_Service {
 		}
 
 		return $result;
+	}
+
+	/**
+	 * Merges legacy wp_usermeta progression entries (_roi_element_valide_member_* and
+	 * unambiguous direct-linked _roi_element_valide) into a batch result map.
+	 *
+	 * @param array<int, array{
+	 *     elements_valides: list<int>,
+	 *     details: array<int, array{date: string, time_spent: ?int, attempts: ?int, source: string}>,
+	 *     reset_watermark_at: ?string
+	 * }> $result Batch result map passed by reference.
+	 * @param list<int>       $clean_ids    Sanitized positive member IDs.
+	 * @param array<int, int> $max_reset_ts Map of member_id => max reset UTC timestamp.
+	 * @return void
+	 */
+	private function merge_legacy_usermeta_into_batch( array &$result, array $clean_ids, array $max_reset_ts ): void {
+		global $wpdb;
+
+		$meta_keys = array_map(
+			static fn( int $mid ): string => '_roi_element_valide_member_' . $mid,
+			$clean_ids
+		);
+		$key_ph    = implode( ',', array_fill( 0, count( $meta_keys ), '%s' ) );
+
+		$sql_meta = "SELECT meta_key, meta_value FROM {$wpdb->usermeta} WHERE meta_key IN ({$key_ph})";
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared
+		$member_rows = $wpdb->get_results(
+			$wpdb->prepare(
+				$sql_meta, // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+				...$meta_keys
+			)
+		);
+
+		if ( is_array( $member_rows ) ) {
+			foreach ( $member_rows as $row ) {
+				if ( ! is_object( $row ) || ! isset( $row->meta_key, $row->meta_value ) ) {
+					continue;
+				}
+				$mid = self::extract_member_id_from_meta_key( (string) $row->meta_key );
+				if ( $mid > 0 && isset( $result[ $mid ] ) ) {
+					$this->append_legacy_entry_to_member_result( $result[ $mid ], $row->meta_value, $max_reset_ts[ $mid ] ?? null );
+				}
+			}
+		}
+
+		// Also merge _roi_element_valide for WP users directly linked to one of the requested adherents.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+		$default_rows = $wpdb->get_results(
+			$wpdb->prepare(
+				"SELECT user_id, meta_value FROM {$wpdb->usermeta} WHERE meta_key = %s",
+				'_roi_element_valide'
+			)
+		);
+
+		if ( is_array( $default_rows ) && ! empty( $default_rows ) ) {
+			$bridge          = new Dame_Bridge_Service();
+			$user_member_map = array();
+
+			foreach ( $default_rows as $row ) {
+				if ( ! is_object( $row ) || ! isset( $row->user_id, $row->meta_value ) ) {
+					continue;
+				}
+				$uid = (int) $row->user_id;
+				if ( $uid <= 0 ) {
+					continue;
+				}
+				if ( ! array_key_exists( $uid, $user_member_map ) ) {
+					$user_member_map[ $uid ] = $bridge->get_direct_member_id_for_user( $uid );
+				}
+				$mid = $user_member_map[ $uid ];
+				if ( $mid > 0 && isset( $result[ $mid ] ) ) {
+					$this->append_legacy_entry_to_member_result( $result[ $mid ], $row->meta_value, $max_reset_ts[ $mid ] ?? null );
+				}
+			}
+		}
+	}
+
+	/**
+	 * Appends a single deserialized wp_usermeta entry into a member's batch result if valid and not stale.
+	 *
+	 * @param array{
+	 *     elements_valides: list<int>,
+	 *     details: array<int, array{date: string, time_spent: ?int, attempts: ?int, source: string}>,
+	 *     reset_watermark_at: ?string
+	 * } $member_result Member result entry passed by reference.
+	 * @param mixed    $raw_meta_value Serialized or array usermeta value.
+	 * @param int|null $reset_ts       Reset watermark timestamp or null.
+	 * @return void
+	 */
+	private function append_legacy_entry_to_member_result( array &$member_result, mixed $raw_meta_value, ?int $reset_ts ): void {
+		$entry = maybe_unserialize( $raw_meta_value );
+		if ( ! is_array( $entry ) || ! isset( $entry['element_id'] ) ) {
+			return;
+		}
+
+		$elem_id = (int) $entry['element_id'];
+		if ( $elem_id <= 0 ) {
+			return;
+		}
+
+		$raw_date = isset( $entry['date'] ) ? (string) $entry['date'] : '';
+		if ( null !== $reset_ts && '' !== $raw_date ) {
+			$entry_ts = strtotime( $raw_date );
+			if ( false !== $entry_ts && $entry_ts < $reset_ts ) {
+				return;
+			}
+		}
+
+		if ( ! isset( $member_result['details'][ $elem_id ] ) ) {
+			$member_result['elements_valides'][]  = $elem_id;
+			$member_result['details'][ $elem_id ] = array(
+				'date'       => $raw_date,
+				'time_spent' => isset( $entry['time_spent'] ) ? (int) $entry['time_spent'] : null,
+				'attempts'   => isset( $entry['attempts'] ) ? (int) $entry['attempts'] : null,
+				'source'     => isset( $entry['source'] ) ? (string) $entry['source'] : 'online',
+			);
+		}
 	}
 
 	/**

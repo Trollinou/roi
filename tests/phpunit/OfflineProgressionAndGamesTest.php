@@ -293,4 +293,180 @@ class OfflineProgressionAndGamesTest extends TestCase {
 		);
 		$this->assertCount( 1, $all_games );
 	}
+
+	public function test_scope_device_merges_legacy_usermeta_for_parent_admin_adherent_without_leaking_to_children(): void {
+		// Administrator WP user #2 who is both an adherent (#61) and legal rep of child #62, linked solely by _dame_email.
+		$admin_user             = WpTestState::add_user( 2, array( 'administrator' ), 'lydie@example.com', 'Lydie Gagnon' );
+		$admin_user->first_name = 'Lydie';
+		$admin_user->last_name  = 'Gagnon';
+
+		WpTestState::add_post( 61, 'adherent', 'Lydie Gagnon' );
+		WpTestState::update_post_meta( 61, '_dame_first_name', 'Lydie' );
+		WpTestState::update_post_meta( 61, '_dame_last_name', 'Gagnon' );
+		WpTestState::update_post_meta( 61, '_dame_email', 'lydie@example.com' );
+		WpTestState::set_object_terms( 61, 'dame_saison_adhesion', array( 10 ) );
+		WpTestState::set_object_terms( 61, 'dame_group', array( 20 ) );
+
+		WpTestState::add_post( 62, 'adherent', 'Léo Gagnon' );
+		WpTestState::update_post_meta( 62, '_dame_first_name', 'Léo' );
+		WpTestState::update_post_meta( 62, '_dame_last_name', 'Gagnon' );
+		WpTestState::update_post_meta( 62, '_dame_email', 'lydie@example.com' );
+		WpTestState::update_post_meta( 62, '_dame_legal_rep_1_email', 'lydie@example.com' );
+		WpTestState::set_object_terms( 62, 'dame_saison_adhesion', array( 10 ) );
+		WpTestState::set_object_terms( 62, 'dame_group', array( 20 ) );
+
+		// Non-adherent parent #11 whose child #51 also shares parent@example.com in _dame_email + _dame_legal_rep_1_email.
+		WpTestState::add_user( 11, array( 'membre' ), 'parent@example.com', 'Parent Dupont' );
+		WpTestState::update_post_meta( 51, '_dame_email', 'parent@example.com' );
+
+		// Seed wp_usermeta directly WITHOUT calling Activator::migrate_usermeta_progression().
+		add_user_meta(
+			2,
+			'_roi_element_valide',
+			array(
+				'element_id' => 301,
+				'date'       => '2026-11-10 10:00:00',
+				'time_spent' => 45,
+				'attempts'   => 1,
+			)
+		);
+		add_user_meta(
+			11,
+			'_roi_element_valide',
+			array(
+				'element_id' => 302,
+				'date'       => '2026-11-10 10:00:00',
+			)
+		);
+		add_user_meta(
+			11,
+			'_roi_element_valide_member_51',
+			array(
+				'element_id' => 301,
+				'date'       => '2026-11-11 10:00:00',
+			)
+		);
+
+		// Activate individual device for Lydie (#2).
+		WpTestState::$current_user_id = 2;
+		$act_lydie                    = new WP_REST_Request( 'POST', '/roi/v1/devices/activate' );
+		$act_lydie->set_param( 'device_name', 'Tablette Lydie' );
+		$act_lydie->set_param( 'requested_mode', 'individual' );
+		$lydie_token = $this->devices->activate_device( $act_lydie )->get_data()['device_token'];
+
+		// Activate individual device for non-adherent Parent (#11).
+		WpTestState::$current_user_id = 11;
+		$act_parent                   = new WP_REST_Request( 'POST', '/roi/v1/devices/activate' );
+		$act_parent->set_param( 'device_name', 'Tablette Parent' );
+		$act_parent->set_param( 'requested_mode', 'individual' );
+		$parent_token = $this->devices->activate_device( $act_parent )->get_data()['device_token'];
+
+		WpTestState::$current_user_id = 0;
+
+		// 1. Lydie's scope=device must merge _roi_element_valide onto #61 ONLY and not leak to child #62.
+		$req_lydie = new WP_REST_Request( 'GET', '/roi/v1/progression' );
+		$req_lydie->set_header( 'X-ROI-Device-Token', $lydie_token );
+		$req_lydie->set_param( 'scope', 'device' );
+		$this->assertTrue( $this->progression->check_adherent_permissions( $req_lydie ) );
+		$lydie_profiles = $this->progression->obtenir_progression( $req_lydie )->get_data()['profiles'];
+
+		$by_member = array();
+		foreach ( $lydie_profiles as $p ) {
+			$by_member[ $p['member_id'] ] = $p['elements_valides'];
+		}
+		$this->assertSame( array( 301 ), $by_member[61] ?? null );
+		$this->assertSame( array(), $by_member[62] ?? null );
+
+		// 2. Parent #11's scope=device returns #51 with [301] from _roi_element_valide_member_51, NOT [302].
+		$req_parent = new WP_REST_Request( 'GET', '/roi/v1/progression' );
+		$req_parent->set_header( 'X-ROI-Device-Token', $parent_token );
+		$req_parent->set_param( 'scope', 'device' );
+		$this->assertTrue( $this->progression->check_adherent_permissions( $req_parent ) );
+		$parent_profiles = $this->progression->obtenir_progression( $req_parent )->get_data()['profiles'];
+		$this->assertCount( 1, $parent_profiles );
+		$this->assertSame( 51, $parent_profiles[0]['member_id'] );
+		$this->assertSame( array( 301 ), $parent_profiles[0]['elements_valides'] );
+
+		// 3. Trainer reset on #61 suppresses stale legacy _roi_element_valide in scope=device.
+		WpTestState::$current_user_id = 2;
+		$reset_req                    = new WP_REST_Request( 'POST', '/roi/v1/progression/reset' );
+		$reset_req->set_param( 'student_id', 'member_61' );
+		$reset_req->set_param( 'course_id', 101 );
+		$this->assertTrue( $this->progression->reset_progression_cours( $reset_req )->get_data()['success'] );
+
+		WpTestState::$current_user_id = 0;
+		$lydie_after_reset            = $this->progression->obtenir_progression( $req_lydie )->get_data()['profiles'];
+		foreach ( $lydie_after_reset as $p ) {
+			if ( 61 === $p['member_id'] ) {
+				$this->assertSame( array(), $p['elements_valides'] );
+			}
+		}
+	}
+
+	public function test_migrate_usermeta_direct_email_shared_household_and_wp_session_write(): void {
+		global $wpdb;
+
+		$this->assertSame( '1.0.2', Activator::DB_VERSION );
+
+		// Shared household email without legal_rep meta: #71 Élodie Martin and #72 Marc Martin.
+		WpTestState::add_post( 71, 'adherent', 'Élodie Martin' );
+		WpTestState::update_post_meta( 71, '_dame_first_name', 'Élodie' );
+		WpTestState::update_post_meta( 71, '_dame_last_name', 'Martin' );
+		WpTestState::update_post_meta( 71, '_dame_email', 'foyer@example.com' );
+
+		WpTestState::add_post( 72, 'adherent', 'Marc Martin' );
+		WpTestState::update_post_meta( 72, '_dame_first_name', 'Marc' );
+		WpTestState::update_post_meta( 72, '_dame_last_name', 'Martin' );
+		WpTestState::update_post_meta( 72, '_dame_email', 'foyer@example.com' );
+
+		// WP user #30 with unaccented "Elodie Martin" matching #71 via accent-folded disambiguation.
+		$user30             = WpTestState::add_user( 30, array( 'membre' ), 'foyer@example.com', 'Elodie Martin' );
+		$user30->first_name = 'Elodie';
+		$user30->last_name  = 'Martin';
+
+		// Non-adherent parent #11 whose child #51 has _dame_legal_rep_1_email = parent@example.com.
+		WpTestState::add_user( 11, array( 'membre' ), 'parent@example.com', 'Parent Dupont' );
+
+		add_user_meta(
+			30,
+			'_roi_element_valide',
+			array(
+				'element_id' => 301,
+				'date'       => '2026-11-12 09:00:00',
+			)
+		);
+		add_user_meta(
+			11,
+			'_roi_element_valide',
+			array(
+				'element_id' => 302,
+				'date'       => '2026-11-12 09:00:00',
+			)
+		);
+
+		Activator::migrate_usermeta_progression();
+		$this->assertCount( 1, $wpdb->progression );
+		Activator::migrate_usermeta_progression();
+		$this->assertCount( 1, $wpdb->progression );
+
+		$migrated_row = array_values( $wpdb->progression )[0];
+		$this->assertSame( 71, (int) $migrated_row['member_id'] );
+		$this->assertSame( 301, (int) $migrated_row['element_id'] );
+
+		// Classic WP session for user #30 without X-Selected-Identity resolves directly to member #71.
+		WpTestState::$current_user_id = 30;
+		$post_req                     = new WP_REST_Request( 'POST', '/roi/v1/progression' );
+		$post_req->set_param( 'element_id', 302 );
+		$this->assertTrue( $this->progression->check_adherent_permissions( $post_req ) );
+		$post_res = $this->progression->enregistrer_progression( $post_req );
+		$this->assertInstanceOf( WP_REST_Response::class, $post_res );
+		$this->assertSame( 1, $post_res->get_data()['validated_count'] );
+
+		// Element 302 was written to roi_progression for member 71 (now 2 rows total).
+		$this->assertCount( 2, $wpdb->progression );
+		$get_req = new WP_REST_Request( 'GET', '/roi/v1/progression' );
+		$this->assertTrue( $this->progression->check_adherent_permissions( $get_req ) );
+		$elements = $this->progression->obtenir_progression( $get_req )->get_data();
+		$this->assertSame( array( 301, 302 ), $elements );
+	}
 }

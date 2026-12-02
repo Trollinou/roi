@@ -461,6 +461,11 @@ class Progression_Controller {
 					);
 				}
 				$meta_key = '_roi_element_valide_member_' . $member_id_arg;
+			} elseif ( '_roi_element_valide' === $meta_key && $user_id > 0 ) {
+				$direct_member_id = ( new Dame_Bridge_Service() )->get_direct_member_id_for_user( $user_id );
+				if ( $direct_member_id > 0 ) {
+					$meta_key = '_roi_element_valide_member_' . $direct_member_id;
+				}
 			}
 		}
 
@@ -609,6 +614,12 @@ class Progression_Controller {
 
 		$user_id  = get_current_user_id();
 		$meta_key = $this->get_progression_meta_key( $request );
+		if ( '_roi_element_valide' === $meta_key && $user_id > 0 ) {
+			$direct_member_id = ( new Dame_Bridge_Service() )->get_direct_member_id_for_user( $user_id );
+			if ( $direct_member_id > 0 ) {
+				$meta_key = '_roi_element_valide_member_' . $direct_member_id;
+			}
+		}
 		$elements = $this->progression_service->obtenir( $user_id, $meta_key );
 
 		return new WP_REST_Response( $elements, 200 );

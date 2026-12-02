@@ -367,7 +367,7 @@ Créée/mise à jour via `dbDelta()` dans `ROI\Core\Activator`.
 | `used_by_device_uuid` | `CHAR(36) NULL` | Lien vers le poste créé |
 
 #### Table 3 : `{$wpdb->prefix}roi_progression` (Détachement des comptes WordPress)
-Table dédiée indexée par `(member_id, element_id)` permettant de sauvegarder la progression d'un enfant adhérent `DAME` **même s'il ne possède aucun compte WordPress**, tout en migrant de manière rétro-compatible les anciennes clés `wp_usermeta` (`_roi_element_valide_member_{id}`) et en gérant l'idempotence (`client_event_uuid`) ainsi que les resets entraîneur (`reset_at`). Voir le DDL complet dans [spec-roi-offline-api.md](./spec-roi-offline-api.md).
+Table dédiée indexée par `(member_id, element_id)` permettant de sauvegarder la progression d'un enfant adhérent `DAME` **même s'il ne possède aucun compte WordPress**, tout en migrant et fusionnant de manière rétro-compatible les anciennes clés `wp_usermeta` (`_roi_element_valide_member_{id}` ainsi que `_roi_element_valide` pour les comptes WP directement liés à un adhérent, hors enfants rattachés en représentant légal) et en gérant l'idempotence (`client_event_uuid`) ainsi que les resets entraîneur (`reset_at`). Voir le DDL complet dans [spec-roi-offline-api.md](./spec-roi-offline-api.md).
 
 #### Évolutions de métadonnées et cache WordPress (conventions `roi`)
 1. **Versionnement global du catalogue (`roi_offline_catalog_meta`)** :

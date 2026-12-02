@@ -24,7 +24,7 @@ La PWA autonome hors-ligne **EEA** (*École d'Échecs Autonome*, servie sous `ht
 
 ### 2.1. Nouvelles Tables SQL (`dbDelta()`)
 
-À exécuter dans `ROI\Core\Activator::activate()` (et lors des montées de version contrôlées via une option `roi_db_version` enregistrée avec `'autoload' => false`).
+À exécuter dans `ROI\Core\Activator::activate()` (et lors des montées de version contrôlées via l'option `roi_db_version`, actuellement `'1.0.2'`, enregistrée avec `'autoload' => false`).
 
 #### Table 1 : `{$wpdb->prefix}roi_offline_devices`
 ```sql
@@ -95,10 +95,14 @@ CREATE TABLE {$wpdb->prefix}roi_progression (
 > - Lors d'un `POST /roi/v1/progression/reset`, la ligne existante est conservée avec `validated_at = NULL` et `reset_at = <UTC now>` (ou insérée avec `validated_at = NULL, reset_at = <UTC now>` si un cours entier est réinitialisé), permettant d'arbitrer les synchronisations hors-ligne antérieures au reset.
 
 ### 2.2. Migration Rétro-Compatible (`wp_usermeta` -> `roi_progression`)
-- **Migration idempotente à l'activation / tâche de migration** :
-  - Parcourir les `wp_usermeta` dont `meta_key LIKE '_roi_element_valide_member_%'` et insérer les validations dans `roi_progression` (`INSERT IGNORE` ou `ON DUPLICATE KEY UPDATE`) en extrayant `member_id` depuis le suffixe de la clé.
-  - Les éventuelles validations sur la clé héritée `_roi_element_valide` (identités de type `user` sans `member_id` rattaché, ex. compte entraîneur virtuel ou utilisateur sans fiche `adherent`) restent lues/écrites en repli via `wp_usermeta` dans `Progression_Service`, sans casser l'existant.
-- **Bénéfice immédiat** : lorsqu'un enfant sans compte WordPress progresse sur un PC du club, ses données sont enregistrées sur son `member_id`. Le jour où ses parents créent un compte WordPress lié à son email, il retrouve automatiquement 100 % de sa progression dans `dame-pwa` et sur son appareil personnel `EEA`.
+- **Migration idempotente à l'activation / tâche de migration (`Activator::migrate_usermeta_progression()`)** :
+  - Parcourir les `wp_usermeta` dont `meta_key LIKE '_roi_element_valide_member_%'` et insérer les validations dans `roi_progression` (`INSERT IGNORE`) en extrayant `member_id` depuis le suffixe de la clé.
+  - Parcourir également les entrées héritées `meta_key = '_roi_element_valide'` (utilisateurs WP connectés sans en-tête `X-Selected-Identity` préfixé `member_`) et les migrer vers `roi_progression` uniquement lorsque le compte WP possède un lien adhérent direct univoque résolu par `Dame_Bridge_Service::get_direct_member_id_for_user()` :
+    1. Méta utilisateur `_dame_adherent_id`.
+    2. Méta post unique `_dame_wp_user_id` / `_dame_linked_wp_user` / `_dame_user_id`.
+    3. Repli sur `_dame_email === user_email`, en excluant strictement les fiches où cet email apparaît en représentant légal (`_dame_legal_rep_1_email`, `_dame_legal_rep_2_email`) et en désambiguïsant par le nom complet normalisé (sans accents) en cas d'email partagé au sein d'un foyer.
+  - Les éventuelles validations sur `_roi_element_valide` d'utilisateurs sans fiche adhérent directe (ex. compte entraîneur virtuel ou parent non adhérent) restent lues/écrites en repli via `wp_usermeta` dans `Progression_Service` sans jamais fuiter vers les profils des enfants.
+- **Bénéfice immédiat** : lorsqu'un enfant sans compte WordPress progresse sur un PC du club, ses données sont enregistrées sur son `member_id`. Le jour où ses parents créent un compte WordPress lié à son email, il retrouve automatiquement 100 % de sa progression dans `dame-pwa` et sur son appareil personnel `EEA`. De même, un compte WP préexistant (ex. administrateur également adhérent et représentant légal) retrouve son historique `_roi_element_valide` sans le mélanger avec celui de ses enfants.
 
 ### 2.3. Post Meta & Option de Catalogue
 1. **Idempotence des parties (`_roi_game_client_uuid`)** :
@@ -173,14 +177,15 @@ CREATE TABLE {$wpdb->prefix}roi_progression (
 ### 4.3. `Progression_Controller` (`GET|POST /wp-json/roi/v1/progression` & `/reset`)
 
 #### A. `GET /wp-json/roi/v1/progression`
-- **Comportement existant conservé** : sans paramètre `scope=device`, retourne la progression de l'utilisateur / identité courante en fusionnant `roi_progression` et `wp_usermeta` hérité.
+- **Comportement existant conservé** : sans paramètre `scope=device`, retourne la progression de l'utilisateur / identité courante en fusionnant `roi_progression` et `wp_usermeta` hérité ; si l'utilisateur WP n'a ni `X-Selected-Identity` ni `member_id`, `Dame_Bridge_Service::get_direct_member_id_for_user()` résout automatiquement son `member_id` direct éventuel.
 - **Nouveau paramètre optionnel `scope=device`** (uniquement lorsque l'authentification est de type `X-ROI-Device-Token`) :
   - Retourne `{ profiles: OfflineMinimizedProfile[] }` contenant tous les profils autorisés pour l'appareil (`club` : tous les adhérents actifs sur la saison / fenêtre FFE `07-01` → `09-30` ; `individual` : les adhérents actifs liés à `activation_email` / `activated_by_user_id`) au format strictement minimisé RGPD :
     - `member_id`, `nom`, `prenom`, `display_name`, `groups` (`[{ id, name, slug }]`), `assigned_course_ids`, `elements_valides`, `reset_watermark_at`.
+  - `Progression_Service::obtenir_progression_membres_batch()` fusionne `roi_progression` avec les entrées `wp_usermeta` éligibles (`_roi_element_valide_member_{id}` et `_roi_element_valide` à lien direct univoque) tout en respectant le watermark `reset_watermark_at` (`validated_at >= reset_at`).
   - **Exclusion RGPD stricte** : aucune adresse email, téléphone, adresse postale, date de naissance ni représentant légal n'est exposé sur cet endpoint.
 
 #### B. `POST /wp-json/roi/v1/progression`
-- **Comportement existant conservé** : accepte `{ student_id?, course_id?, element_id?, element_ids?, time_spent?, attempts? }`, désormais persisté dans `roi_progression` dès qu'un `member_id` est résolu (et dans `wp_usermeta` en repli pour les identités sans `member_id`).
+- **Comportement existant conservé** : accepte `{ student_id?, course_id?, element_id?, element_ids?, time_spent?, attempts? }`, désormais persisté dans `roi_progression` dès qu'un `member_id` est résolu — y compris via `Dame_Bridge_Service::get_direct_member_id_for_user()` pour une session WP sans `X-Selected-Identity` — (et dans `wp_usermeta` en repli pour les identités sans `member_id`).
 - **Nouveau paramètre optionnel `events`** (`array` de `1` à `200` objets, validation déclarative WP 7.1) :
   ```json
   {

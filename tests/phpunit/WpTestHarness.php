@@ -426,10 +426,29 @@ class InMemoryWpdb {
 		unset( $output );
 
 		if ( str_contains( $query, $this->usermeta ) ) {
+			$exact_key = null;
+			$in_keys   = null;
+
+			if ( preg_match( "/WHERE meta_key = '([^']+)'/", $query, $m ) ) {
+				$exact_key = $m[1];
+			} elseif ( preg_match( '/WHERE meta_key IN \(([^)]+)\)/', $query, $m ) ) {
+				preg_match_all( "/'([^']+)'/", $m[1], $km );
+				$in_keys = $km[1];
+			}
+
 			$out = array();
 			foreach ( WpTestState::$user_meta as $uid => $keys ) {
 				foreach ( $keys as $meta_key => $vals ) {
-					if ( str_starts_with( $meta_key, '_roi_element_valide_member_' ) ) {
+					$matched = false;
+					if ( null !== $exact_key ) {
+						$matched = ( $meta_key === $exact_key );
+					} elseif ( null !== $in_keys ) {
+						$matched = in_array( $meta_key, $in_keys, true );
+					} else {
+						$matched = str_starts_with( $meta_key, '_roi_element_valide_member_' );
+					}
+
+					if ( $matched ) {
 						foreach ( $vals as $val ) {
 							$obj             = new \stdClass();
 							$obj->user_id    = $uid;

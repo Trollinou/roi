@@ -205,6 +205,203 @@ class Dame_Bridge_Service {
 	}
 
 	/**
+	 * Resolves the direct DAME adherent post ID linked to a WordPress user account
+	 * (excluding legal-representative email links so parent accounts are not conflated with children).
+	 *
+	 * @param int $user_id WordPress user ID.
+	 * @return int Positive adherent post ID when uniquely linked, or 0.
+	 */
+	public function get_direct_member_id_for_user( int $user_id ): int {
+		if ( $user_id <= 0 ) {
+			return 0;
+		}
+
+		$direct_adh = (int) get_user_meta( $user_id, '_dame_adherent_id', true );
+		if ( $direct_adh > 0 ) {
+			return $direct_adh;
+		}
+
+		$candidates = $this->get_user_linked_adherent_posts( $user_id );
+		if ( 1 === count( $candidates ) ) {
+			return $candidates[0];
+		}
+
+		$user = get_userdata( $user_id );
+		if ( ! $user instanceof \WP_User ) {
+			return 0;
+		}
+
+		$normalized_email = strtolower( trim( (string) $user->user_email ) );
+		if ( '' === $normalized_email ) {
+			return 0;
+		}
+
+		$email_matches = get_posts(
+			array(
+				'post_type'      => 'adherent',
+				'post_status'    => 'publish',
+				'posts_per_page' => -1,
+				'fields'         => 'ids',
+				'no_found_rows'  => true,
+				// phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query
+				'meta_query'     => array(
+					array(
+						'key'   => '_dame_email',
+						'value' => $normalized_email,
+					),
+				),
+			)
+		);
+
+		$email_ids = array_values(
+			array_unique(
+				array_filter(
+					array_map( 'intval', $email_matches ),
+					static fn( int $id ): bool => $id > 0
+				)
+			)
+		);
+
+		if ( empty( $email_ids ) ) {
+			return 0;
+		}
+
+		if ( count( $email_ids ) > 1 ) {
+			_prime_post_caches( $email_ids, true, false );
+		} else {
+			update_meta_cache( 'post', $email_ids );
+		}
+
+		// Exclude adherent posts where this email is also listed as a legal representative (children).
+		$own_candidates = array();
+		foreach ( $email_ids as $aid ) {
+			$rep1 = strtolower( trim( (string) get_post_meta( $aid, '_dame_legal_rep_1_email', true ) ) );
+			$rep2 = strtolower( trim( (string) get_post_meta( $aid, '_dame_legal_rep_2_email', true ) ) );
+			if ( $rep1 !== $normalized_email && $rep2 !== $normalized_email ) {
+				$own_candidates[] = $aid;
+			}
+		}
+
+		if ( 1 === count( $own_candidates ) ) {
+			return $own_candidates[0];
+		}
+
+		// Disambiguate by normalized full name (e.g. shared household email).
+		$pool = ! empty( $own_candidates ) ? $own_candidates : $email_ids;
+		return $this->match_adherent_by_user_name( $user, $pool );
+	}
+
+	/**
+	 * Disambiguates a pool of adherent post IDs matching a WP user's email by normalized name.
+	 *
+	 * @param \WP_User  $user         WordPress user.
+	 * @param list<int> $adherent_ids Candidate adherent post IDs.
+	 * @return int Unique matching adherent post ID or 0.
+	 */
+	private function match_adherent_by_user_name( \WP_User $user, array $adherent_ids ): int {
+		$user_names = array();
+		$full_name  = trim( (string) $user->first_name . ' ' . (string) $user->last_name );
+		if ( '' !== $full_name ) {
+			$user_names[] = $this->normalize_person_name( $full_name );
+			$user_names[] = $this->normalize_person_name( trim( (string) $user->last_name . ' ' . (string) $user->first_name ) );
+		}
+		if ( '' !== trim( (string) $user->display_name ) ) {
+			$user_names[] = $this->normalize_person_name( (string) $user->display_name );
+		}
+		$user_names = array_values( array_unique( array_filter( $user_names ) ) );
+
+		if ( empty( $user_names ) ) {
+			return 0;
+		}
+
+		$matched = array();
+		foreach ( $adherent_ids as $aid ) {
+			$first_name = (string) get_post_meta( $aid, '_dame_first_name', true );
+			$prenom     = '' !== $first_name ? $first_name : (string) get_post_meta( $aid, '_dame_prenom', true );
+			$last_name  = (string) get_post_meta( $aid, '_dame_last_name', true );
+			$birth_name = (string) get_post_meta( $aid, '_dame_birth_name', true );
+			$nom        = '' !== $last_name ? $last_name : ( '' !== $birth_name ? $birth_name : (string) get_post_meta( $aid, '_dame_nom', true ) );
+
+			$adh_names = array();
+			$adh_full  = trim( $prenom . ' ' . $nom );
+			if ( '' !== $adh_full ) {
+				$adh_names[] = $this->normalize_person_name( $adh_full );
+			}
+			$post = get_post( $aid );
+			if ( $post instanceof \WP_Post && '' !== trim( (string) $post->post_title ) ) {
+				$adh_names[] = $this->normalize_person_name( (string) $post->post_title );
+			}
+
+			if ( ! empty( array_intersect( $user_names, array_filter( $adh_names ) ) ) ) {
+				$matched[] = $aid;
+			}
+		}
+
+		return 1 === count( $matched ) ? $matched[0] : 0;
+	}
+
+	/**
+	 * Normalizes a person's name (lowercase, accent-folded, single spaces) for comparison.
+	 *
+	 * @param string $name Raw name string.
+	 * @return string Normalized name.
+	 */
+	private function normalize_person_name( string $name ): string {
+		$clean = strtolower( remove_accents( trim( $name ) ) );
+		return (string) preg_replace( '/\s+/', ' ', $clean );
+	}
+
+	/**
+	 * Queries published adherent posts directly linked to a WordPress user ID.
+	 *
+	 * @param int $user_id WordPress user ID.
+	 * @return list<int>
+	 */
+	private function get_user_linked_adherent_posts( int $user_id ): array {
+		if ( $user_id <= 0 ) {
+			return array();
+		}
+
+		$user_linked_posts = get_posts(
+			array(
+				'post_type'      => 'adherent',
+				'post_status'    => 'publish',
+				'posts_per_page' => -1,
+				'fields'         => 'ids',
+				'no_found_rows'  => true,
+				// phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query
+				'meta_query'     => array(
+					'relation' => 'OR',
+					array(
+						'key'   => '_dame_wp_user_id',
+						'value' => $user_id,
+						'type'  => 'NUMERIC',
+					),
+					array(
+						'key'   => '_dame_linked_wp_user',
+						'value' => $user_id,
+						'type'  => 'NUMERIC',
+					),
+					array(
+						'key'   => '_dame_user_id',
+						'value' => $user_id,
+						'type'  => 'NUMERIC',
+					),
+				),
+			)
+		);
+
+		return array_values(
+			array_unique(
+				array_filter(
+					array_map( 'intval', $user_linked_posts ),
+					static fn( int $id ): bool => $id > 0
+				)
+			)
+		);
+	}
+
+	/**
 	 * Resolves active adherent post IDs linked to an individual device's activator user/email.
 	 *
 	 * @param int    $activated_by_user_id WordPress user ID.
@@ -220,36 +417,8 @@ class Dame_Bridge_Service {
 				$candidate_ids[] = $direct_adh;
 			}
 
-			$user_linked_posts = get_posts(
-				array(
-					'post_type'      => 'adherent',
-					'post_status'    => 'publish',
-					'posts_per_page' => -1,
-					'fields'         => 'ids',
-					'no_found_rows'  => true,
-					// phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query
-					'meta_query'     => array(
-						'relation' => 'OR',
-						array(
-							'key'   => '_dame_wp_user_id',
-							'value' => $activated_by_user_id,
-							'type'  => 'NUMERIC',
-						),
-						array(
-							'key'   => '_dame_linked_wp_user',
-							'value' => $activated_by_user_id,
-							'type'  => 'NUMERIC',
-						),
-						array(
-							'key'   => '_dame_user_id',
-							'value' => $activated_by_user_id,
-							'type'  => 'NUMERIC',
-						),
-					),
-				)
-			);
-			foreach ( $user_linked_posts as $pid ) {
-				$candidate_ids[] = (int) $pid;
+			foreach ( $this->get_user_linked_adherent_posts( $activated_by_user_id ) as $pid ) {
+				$candidate_ids[] = $pid;
 			}
 		}
 
