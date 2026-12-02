@@ -132,7 +132,7 @@ CREATE TABLE {$wpdb->prefix}roi_progression (
   - `activated_by_user_id: int`
   - `activation_email: string`
 - Créer `ROI\Services\Offline\Device_Auth_Service` :
-  - Lit les en-têtes `X-ROI-Device-Token` et `X-ROI-Device-Id` de la `WP_REST_Request`.
+  - Lit l'en-tête `X-ROI-Device-Token` (et `X-ROI-Device-Id`, optionnel si omis mais rejeté en `403` si fourni et différent de `device_uuid`) de la `WP_REST_Request`.
   - Calcule `hash('sha256', $raw_token)` et interroge `{$wpdb->prefix}roi_offline_devices` via `$wpdb->prepare` (avec mise en cache courte dans `wp_cache_*` groupe `roi_chess`, invalidée immédiatement lors d'une révocation).
   - Vérifie l'état de l'appareil et les droits associés :
     - Si `status === 'revoked'` -> retourne `WP_Error( 'roi_device_revoked', ..., [ 'status' => 403, 'allow_final_flush' => false ] )`.
@@ -175,7 +175,7 @@ CREATE TABLE {$wpdb->prefix}roi_progression (
 #### A. `GET /wp-json/roi/v1/progression`
 - **Comportement existant conservé** : sans paramètre `scope=device`, retourne la progression de l'utilisateur / identité courante en fusionnant `roi_progression` et `wp_usermeta` hérité.
 - **Nouveau paramètre optionnel `scope=device`** (uniquement lorsque l'authentification est de type `X-ROI-Device-Token`) :
-  - Retourne la liste de tous les profils autorisés pour l'appareil (`club` : tous les adhérents actifs de la saison courante ; `individual` : les adhérents liés à `activation_email`) au format strictement minimisé RGPD (`OfflineMinimizedProfile[]`) :
+  - Retourne `{ profiles: OfflineMinimizedProfile[] }` contenant tous les profils autorisés pour l'appareil (`club` : tous les adhérents actifs sur la saison / fenêtre FFE `07-01` → `09-30` ; `individual` : les adhérents actifs liés à `activation_email` / `activated_by_user_id`) au format strictement minimisé RGPD :
     - `member_id`, `nom`, `prenom`, `display_name`, `groups` (`[{ id, name, slug }]`), `assigned_course_ids`, `elements_valides`, `reset_watermark_at`.
   - **Exclusion RGPD stricte** : aucune adresse email, téléphone, adresse postale, date de naissance ni représentant légal n'est exposé sur cet endpoint.
 
@@ -228,6 +228,7 @@ Enregistré dans `ROI\Core\Plugin` sur `rest_api_init` uniquement. Validation d�
 | `/devices` | `GET` | `check_entraineur_access()` | Liste paginée des postes enregistrés (sans `token_hash`) pour l'écran admin WP. |
 | `/devices/(?P<uuid>[a-f0-9-]+)` | `DELETE` | `check_entraineur_access()` | Révoque le poste (`status = 'revoked'`, `revoked_at = UTC now`, `allow_final_flush` optionnel), purge la clé cache appareil dans `roi_chess`. |
 | `/devices/pairing-codes` | `POST` | `check_entraineur_access()` | Génère un code court à 8 caractères sans ambiguïté visuelle (`ABCDEFGHJKLMNPQRSTUVWXYZ23456789`), TTL `15` minutes, stocke uniquement `hash('sha256', $code)`, retourne `{ code, expires_at }`. |
+| `/devices/catalog/force-reset` | `POST` | `check_entraineur_access()` | Incrémente `catalog_epoch`, purge le ring buffer des 20 snapshots dans `roi_offline_catalog_meta` et recalcule la version catalogue pour forcer `delta.full_reset_required = true` au prochain `/devices/manifest`. |
 
 ---
 

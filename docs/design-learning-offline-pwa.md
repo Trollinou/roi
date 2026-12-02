@@ -234,7 +234,7 @@ Dans `dame-pwa` (`pwa/src/stores/auth.ts`), la session repose sur un JWT `simple
 
 - **Format du secret** : chaîne aléatoire de 256 bits (`bin2hex(random_bytes(32))`, préfixée `roi_dt_`) transmise **une seule fois** à la création et conservée côté client dans IndexedDB (`device_meta.deviceToken`).
 - **Stockage serveur** : la table `{$wpdb->prefix}roi_offline_devices` ne stocke **jamais le secret en clair**, uniquement `token_hash = hash('sha256', $raw_token)` (lookup indexé en $O(1)$).
-- **En-tête d'authentification** : `X-ROI-Device-Token: roi_dt_...` + `X-ROI-Device-Id: <uuid>`.
+- **En-tête d'authentification** : `X-ROI-Device-Token: roi_dt_...` (et `X-ROI-Device-Id: <uuid>` recommandé pour la traçabilité ; rejeté en `403` si divergent).
 - **Scopes stricts** :
   - `club` : accès en lecture au catalogue et à la liste minimisée des adhérents actifs de la saison courante ; accès en écriture aux progressions et parties de ces adhérents uniquement. **Aucun accès** aux endpoints `/dame/v1/*`, `/wp/v2/*` ou `/roi/v1/progression/reset`.
   - `individual` : accès en lecture au catalogue et aux seuls profils `member_id` rattachés à l'email du compte WP activateur (adhérent lui-même ou représentant légal via DAME) ; accès en écriture restreint à ces `member_id` uniquement.
@@ -460,8 +460,8 @@ Conformément au principe de réutilisation, les **4 contrôleurs existants** (`
 | `/games` | `POST` | `X-ROI-Device-Token` (ou JWT) | Mode upload-only enrichi (`client_uuid` unitaire ou lot `games[]`, max 50) avec dédoublonnage `_roi_game_client_uuid`. |
 | `/parcours` | `GET` | `X-ROI-Device-Token` (ou JWT) | Paramètre `include_all_audiences=1` (mode `club`) retournant tous les cours publiés et audiences pour filtrage local hors-ligne + en-tête `X-ROI-Catalog-Version`. |
 | `/contenu` | `GET` | `X-ROI-Device-Token` (ou JWT) | Mode batch `?ids=12,15,...` (max 50) retournant les contenus avec `media_urls` extraites côté serveur par `ROI\Services\Html_Processor`. |
-| `/progression` | `GET` | `X-ROI-Device-Token` (ou JWT) | Paramètre `scope=device` retournant la projection minimisée RGPD des profils autorisés avec leurs progressions fusionnées et `reset_watermark_at`. |
-| `/devices` & `/devices/{uuid}` & `/devices/pairing-codes` | `GET` / `DELETE` / `POST` | `administrator` / `entraineur` | Administration des postes enregistrés, révocation (`allow_final_flush`) et génération de codes d'appairage 15 min. |
+| `/progression` | `GET` | `X-ROI-Device-Token` (ou JWT) | Paramètre `scope=device` retournant `{ profiles: OfflineMinimizedProfile[] }`, projection minimisée RGPD des profils autorisés avec leurs progressions fusionnées et `reset_watermark_at`. |
+| `/devices` & `/devices/{uuid}` & `/devices/pairing-codes` & `/devices/catalog/force-reset` | `GET` / `DELETE` / `POST` | `administrator` / `entraineur` | Administration des postes enregistrés, révocation (`allow_final_flush`), génération de codes d'appairage 15 min et forçage de resynchronisation complète du catalogue. |
 
 #### Extrait de contrat TypeScript cible (`roi/src/types/api/offline.ts`)
 
