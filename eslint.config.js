@@ -6,6 +6,7 @@ module.exports = [
 			'node_modules/**',
 			'vendor/**',
 			'build/**',
+			'assets/js/**',
 			'dist/**',
 			'dist-temp/**',
 			'scratch/**',

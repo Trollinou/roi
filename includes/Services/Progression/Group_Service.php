@@ -76,8 +76,8 @@ class Group_Service {
 
 			$restricted_courses[] = array(
 				'id'      => (int) $c_post->ID,
-				'groups'  => array_map( 'intval', (array) $c_groups ),
-				'members' => array_map( 'intval', (array) $c_members ),
+				'groups'  => array_values( array_map( 'intval', (array) $c_groups ) ),
+				'members' => array_values( array_map( 'intval', (array) $c_members ) ),
 			);
 		}
 
