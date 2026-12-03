@@ -381,6 +381,17 @@ class InMemoryWpdb {
 			return null;
 		}
 
+		if ( str_contains( $query, 'SELECT id FROM ' . $this->prefix . 'roi_progression' ) && preg_match( '/member_id = (\d+) AND element_id = (\d+)/', $query, $m ) ) {
+			$mid = (int) $m[1];
+			$eid = (int) $m[2];
+			foreach ( $this->progression as $row ) {
+				if ( (int) $row['member_id'] === $mid && (int) $row['element_id'] === $eid ) {
+					return $row['id'];
+				}
+			}
+			return null;
+		}
+
 		return null;
 	}
 
@@ -426,14 +437,18 @@ class InMemoryWpdb {
 		unset( $output );
 
 		if ( str_contains( $query, $this->usermeta ) ) {
-			$exact_key = null;
-			$in_keys   = null;
+			$exact_key   = null;
+			$in_keys     = null;
+			$like_prefix = null;
 
 			if ( preg_match( "/WHERE meta_key = '([^']+)'/", $query, $m ) ) {
 				$exact_key = $m[1];
 			} elseif ( preg_match( '/WHERE meta_key IN \(([^)]+)\)/', $query, $m ) ) {
 				preg_match_all( "/'([^']+)'/", $m[1], $km );
 				$in_keys = $km[1];
+				if ( preg_match( "/OR meta_key LIKE '([^']+)'/", $query, $lm ) ) {
+					$like_prefix = str_replace( array( '\\_', '%' ), array( '_', '' ), stripslashes( $lm[1] ) );
+				}
 			}
 
 			$out = array();
@@ -443,7 +458,7 @@ class InMemoryWpdb {
 					if ( null !== $exact_key ) {
 						$matched = ( $meta_key === $exact_key );
 					} elseif ( null !== $in_keys ) {
-						$matched = in_array( $meta_key, $in_keys, true );
+						$matched = in_array( $meta_key, $in_keys, true ) || ( null !== $like_prefix && str_starts_with( $meta_key, $like_prefix ) );
 					} else {
 						$matched = str_starts_with( $meta_key, '_roi_element_valide_member_' );
 					}
@@ -487,6 +502,21 @@ class InMemoryWpdb {
 	 * @return list<mixed>
 	 */
 	public function get_col( string $query ): array {
+		if ( str_contains( $query, 'SELECT DISTINCT member_id FROM ' . $this->prefix . 'roi_progression' ) ) {
+			$ids = array();
+			foreach ( $this->progression as $row ) {
+				if ( null !== ( $row['validated_at'] ?? null ) && '' !== (string) $row['validated_at'] ) {
+					$mid = (int) ( $row['member_id'] ?? 0 );
+					if ( $mid > 0 ) {
+						$ids[ $mid ] = $mid;
+					}
+				}
+			}
+			$out = array_values( $ids );
+			sort( $out, SORT_NUMERIC );
+			return $out;
+		}
+
 		if ( str_contains( $query, 'dame_saison_adhesion' ) && preg_match( '/tt\.term_id IN \(([^)]+)\)/', $query, $m ) ) {
 			$season_ids = array_map( 'intval', explode( ',', $m[1] ) );
 			$ids        = array();

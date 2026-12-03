@@ -208,20 +208,29 @@ class Dame_Bridge_Service {
 	 * Resolves the direct DAME adherent post ID linked to a WordPress user account
 	 * (excluding legal-representative email links so parent accounts are not conflated with children).
 	 *
-	 * @param int $user_id WordPress user ID.
+	 * @param int  $user_id        WordPress user ID.
+	 * @param bool $require_active Whether to restrict resolution to active adherents for the current season(s).
 	 * @return int Positive adherent post ID when uniquely linked, or 0.
 	 */
-	public function get_direct_member_id_for_user( int $user_id ): int {
+	public function get_direct_member_id_for_user( int $user_id, bool $require_active = true ): int {
 		if ( $user_id <= 0 ) {
 			return 0;
 		}
 
+		$active_set = $require_active ? array_flip( $this->get_active_member_ids( true ) ) : array();
+		$is_allowed = static fn( int $id ): bool => $id > 0 && ( ! $require_active || isset( $active_set[ $id ] ) );
+
 		$direct_adh = (int) get_user_meta( $user_id, '_dame_adherent_id', true );
-		if ( $direct_adh > 0 ) {
+		if ( $is_allowed( $direct_adh ) ) {
 			return $direct_adh;
 		}
 
-		$candidates = $this->get_user_linked_adherent_posts( $user_id );
+		$candidates = array_values(
+			array_filter(
+				$this->get_user_linked_adherent_posts( $user_id ),
+				$is_allowed
+			)
+		);
 		if ( 1 === count( $candidates ) ) {
 			return $candidates[0];
 		}
@@ -257,7 +266,7 @@ class Dame_Bridge_Service {
 			array_unique(
 				array_filter(
 					array_map( 'intval', $email_matches ),
-					static fn( int $id ): bool => $id > 0
+					$is_allowed
 				)
 			)
 		);
@@ -286,9 +295,12 @@ class Dame_Bridge_Service {
 			return $own_candidates[0];
 		}
 
+		if ( empty( $own_candidates ) ) {
+			return 0;
+		}
+
 		// Disambiguate by normalized full name (e.g. shared household email).
-		$pool = ! empty( $own_candidates ) ? $own_candidates : $email_ids;
-		return $this->match_adherent_by_user_name( $user, $pool );
+		return $this->match_adherent_by_user_name( $user, $own_candidates );
 	}
 
 	/**

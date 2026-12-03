@@ -250,6 +250,10 @@ Les administrateurs peuvent configurer les rôles autorisés à accéder au modu
   }
   ```
 
+### 3. Règle par profil adhérent & mode accès libre
+* Les endpoints `parcours` et `progression` exigent un profil adhérent actif sur la saison en cours (fenêtre de recouvrement FFE incluse), alignant strictement PWA et EEA dans `wp_roi_progression`.
+* Les comptes privilégiés (`administrator`, `entraineur`, `staff`, `editor`) sans fiche adhérent active basculent en mode accès libre (catalogue complet sans sauvegarde en base) ; s'ils disposent d'une fiche adhérent active, leur progression est automatiquement rattachée à celle-ci. Les représentants légaux non adhérents (`rep_*`) et anciens adhérents inactifs reçoivent un HTTP 403 (`adherent_required` / `adherent_inactive`).
+
 ## Mode Hors-Ligne & Appareils EEA
 
 L'écran **ROI > Appareils Hors-Ligne** (accessible aux rôles `administrator` et `entraineur`) centralise la gestion des postes utilisant la PWA autonome **EEA** (`/eea/`).

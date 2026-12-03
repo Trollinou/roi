@@ -353,17 +353,89 @@ class Progression_Controller {
 	}
 
 	/**
-	 * Get the meta key for progression based on the request's X-Selected-Identity header.
+	 * Resolves the WP session learner progression context from request headers/params.
 	 *
 	 * @param WP_REST_Request $request The request object.
-	 * @return string The meta key.
+	 * @return array{mode: 'member'|'free_access'|'error', member_id: int, error: ?WP_Error}
 	 */
-	private function get_progression_meta_key( WP_REST_Request $request ): string {
-		$identity = $request->get_header( 'X-Selected-Identity' );
-		if ( is_string( $identity ) && '' !== $identity ) {
-			return '_roi_element_valide_' . sanitize_key( $identity );
+	private function resolve_session_progression_context( WP_REST_Request $request ): array {
+		$user_id            = get_current_user_id();
+		$bridge             = new Dame_Bridge_Service();
+		$member_id_arg      = (int) $request->get_param( 'member_id' );
+		$header_member_id   = $this->extract_member_id_from_header( $request );
+		$explicit_member_id = $member_id_arg > 0 ? $member_id_arg : $header_member_id;
+
+		if ( $explicit_member_id > 0 ) {
+			if ( ! Permissions_Helper::can_access_member( $explicit_member_id ) ) {
+				return array(
+					'mode'      => 'error',
+					'member_id' => 0,
+					'error'     => new WP_Error(
+						'rest_forbidden',
+						__( 'Accès refusé pour cet adhérent.', 'roi' ),
+						array( 'status' => 403 )
+					),
+				);
+			}
+
+			if ( ! $bridge->is_member_active( $explicit_member_id, true ) ) {
+				return array(
+					'mode'      => 'error',
+					'member_id' => 0,
+					'error'     => new WP_Error(
+						'adherent_inactive',
+						__( 'Cet adhérent n\'est pas actif sur la saison en cours.', 'roi' ),
+						array( 'status' => 403 )
+					),
+				);
+			}
+
+			return array(
+				'mode'      => 'member',
+				'member_id' => $explicit_member_id,
+				'error'     => null,
+			);
 		}
-		return '_roi_element_valide';
+
+		$raw_identity = trim( (string) $request->get_header( 'X-Selected-Identity' ) );
+		if ( '' === $raw_identity || 'wp_virtual' === $raw_identity || str_starts_with( $raw_identity, 'rep_' ) ) {
+			$direct_member_id = $bridge->get_direct_member_id_for_user( $user_id, true );
+			if ( $direct_member_id > 0 ) {
+				return array(
+					'mode'      => 'member',
+					'member_id' => $direct_member_id,
+					'error'     => null,
+				);
+			}
+
+			if ( Permissions_Helper::is_privileged_role() ) {
+				return array(
+					'mode'      => 'free_access',
+					'member_id' => 0,
+					'error'     => null,
+				);
+			}
+
+			return array(
+				'mode'      => 'error',
+				'member_id' => 0,
+				'error'     => new WP_Error(
+					'adherent_required',
+					__( 'L\'apprentissage est réservé aux adhérents actifs.', 'roi' ),
+					array( 'status' => 403 )
+				),
+			);
+		}
+
+		return array(
+			'mode'      => 'error',
+			'member_id' => 0,
+			'error'     => new WP_Error(
+				'invalid_identity',
+				__( 'Identité sélectionnée invalide.', 'roi' ),
+				array( 'status' => 403 )
+			),
+		);
 	}
 
 	/**
@@ -450,23 +522,24 @@ class Progression_Controller {
 			$user_id    = $target['user_id'];
 			$meta_key   = $target['meta_key'];
 		} else {
-			$user_id  = get_current_user_id();
-			$meta_key = $this->get_progression_meta_key( $request );
-			if ( '_roi_element_valide' === $meta_key && $member_id_arg > 0 ) {
-				if ( ! Permissions_Helper::can_access_member( $member_id_arg ) ) {
-					return new WP_Error(
-						'rest_forbidden',
-						__( 'Accès refusé pour cet adhérent.', 'roi' ),
-						array( 'status' => 403 )
-					);
-				}
-				$meta_key = '_roi_element_valide_member_' . $member_id_arg;
-			} elseif ( '_roi_element_valide' === $meta_key && $user_id > 0 ) {
-				$direct_member_id = ( new Dame_Bridge_Service() )->get_direct_member_id_for_user( $user_id );
-				if ( $direct_member_id > 0 ) {
-					$meta_key = '_roi_element_valide_member_' . $direct_member_id;
-				}
+			$ctx = $this->resolve_session_progression_context( $request );
+			if ( 'error' === $ctx['mode'] && $ctx['error'] instanceof WP_Error ) {
+				return $ctx['error'];
 			}
+			if ( 'free_access' === $ctx['mode'] ) {
+				return new WP_REST_Response(
+					array(
+						'success'         => true,
+						'validated_count' => 0,
+						'persisted'       => false,
+						'free_access'     => true,
+						'message'         => __( 'Mode accès libre : progression non enregistrée.', 'roi' ),
+					),
+					200
+				);
+			}
+			$user_id  = get_current_user_id();
+			$meta_key = '_roi_element_valide_member_' . $ctx['member_id'];
 		}
 
 		$target_member_id = Progression_Service::extract_member_id_from_meta_key( $meta_key );
@@ -612,14 +685,16 @@ class Progression_Controller {
 			);
 		}
 
-		$user_id  = get_current_user_id();
-		$meta_key = $this->get_progression_meta_key( $request );
-		if ( '_roi_element_valide' === $meta_key && $user_id > 0 ) {
-			$direct_member_id = ( new Dame_Bridge_Service() )->get_direct_member_id_for_user( $user_id );
-			if ( $direct_member_id > 0 ) {
-				$meta_key = '_roi_element_valide_member_' . $direct_member_id;
-			}
+		$ctx = $this->resolve_session_progression_context( $request );
+		if ( 'error' === $ctx['mode'] && $ctx['error'] instanceof WP_Error ) {
+			return $ctx['error'];
 		}
+		if ( 'free_access' === $ctx['mode'] ) {
+			return new WP_REST_Response( array(), 200 );
+		}
+
+		$user_id  = get_current_user_id();
+		$meta_key = '_roi_element_valide_member_' . $ctx['member_id'];
 		$elements = $this->progression_service->obtenir( $user_id, $meta_key );
 
 		return new WP_REST_Response( $elements, 200 );

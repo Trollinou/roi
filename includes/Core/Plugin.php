@@ -35,6 +35,16 @@ class Plugin {
 
 		// Ensure database schema and migrations are up to date on version bumps.
 		add_action( 'init', array( Activator::class, 'maybe_upgrade_database' ), 1 );
+		add_action(
+			'init',
+			static function (): void {
+				if ( false === get_option( 'roi_virtual_progression_migrated_v1', false ) ) {
+					$migrated = ( new \ROI\Services\Progression\Progression_Service() )->migrate_legacy_virtual_usermeta();
+					update_option( 'roi_virtual_progression_migrated_v1', gmdate( 'c' ) . ':' . $migrated, false );
+				}
+			},
+			2
+		);
 
 		// Register offline game idempotency meta on roi_partie.
 		add_action(

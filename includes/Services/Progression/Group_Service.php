@@ -85,9 +85,10 @@ class Group_Service {
 			update_meta_cache( 'user', wp_list_pluck( $users, 'ID' ) );
 		}
 
-		// Première passe : collecter les clés de progression par utilisateur et tous les IDs d'adhérents pour un chargement groupé (_prime_post_caches).
+		// Première passe : collecter uniquement les clés d'adhérents (member_*) et les IDs issus de roi_progression.
 		$user_prog_keys   = array();
 		$all_adherent_ids = array();
+		$bridge           = new Dame_Bridge_Service();
 
 		foreach ( $users as $user ) {
 			if ( ! ( $user instanceof WP_User ) ) {
@@ -99,34 +100,52 @@ class Group_Service {
 			}
 
 			$progression_keys = array();
-			foreach ( $user_meta as $key => $val ) {
-				if ( str_starts_with( (string) $key, '_roi_element_valide' ) ) {
-					$progression_keys[] = (string) $key;
-				}
-			}
+			$has_member_keys  = false;
+			$has_bare_default = false;
 
-			$has_member_keys = false;
-			foreach ( $progression_keys as $k ) {
-				if ( str_starts_with( $k, '_roi_element_valide_member_' ) ) {
-					$has_member_keys = true;
-					$adh_id          = (int) str_replace( '_roi_element_valide_member_', '', $k );
+			foreach ( $user_meta as $key => $val ) {
+				$key_str = (string) $key;
+				if ( str_starts_with( $key_str, '_roi_element_valide_member_' ) ) {
+					$adh_id = Progression_Service::extract_member_id_from_meta_key( $key_str );
 					if ( $adh_id > 0 ) {
+						$has_member_keys    = true;
+						$progression_keys[] = $key_str;
 						$all_adherent_ids[] = $adh_id;
 					}
+				} elseif ( '_roi_element_valide' === $key_str ) {
+					$has_bare_default = true;
 				}
 			}
 
-			if ( $has_member_keys ) {
-				$progression_keys = array_values(
-					array_filter(
-						$progression_keys,
-						static fn( string $k ): bool => '_roi_element_valide' !== $k
-					)
-				);
+			// Fallback historique uniquement si l'utilisateur a _roi_element_valide sans clé member_* et qu'il est lié à un adhérent.
+			if ( ! $has_member_keys && $has_bare_default ) {
+				$direct_adh_id = $bridge->get_direct_member_id_for_user( (int) $user->ID, false );
+				if ( $direct_adh_id > 0 ) {
+					$progression_keys[] = '_roi_element_valide_member_' . $direct_adh_id;
+					$all_adherent_ids[] = $direct_adh_id;
+				}
 			}
 
 			if ( ! empty( $progression_keys ) ) {
-				$user_prog_keys[ $user->ID ] = $progression_keys;
+				$user_prog_keys[ $user->ID ] = array_values( array_unique( $progression_keys ) );
+			}
+		}
+
+		global $wpdb;
+		$prog_table = $wpdb->prefix . 'roi_progression';
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+		$table_member_ids = $wpdb->get_col(
+			$wpdb->prepare(
+				'SELECT DISTINCT member_id FROM %i WHERE validated_at IS NOT NULL',
+				$prog_table
+			)
+		);
+		if ( is_array( $table_member_ids ) ) {
+			foreach ( $table_member_ids as $tmid ) {
+				$mid = (int) $tmid;
+				if ( $mid > 0 ) {
+					$all_adherent_ids[] = $mid;
+				}
 			}
 		}
 
@@ -140,6 +159,7 @@ class Group_Service {
 		$table_progress_map  = ! empty( $unique_adherent_ids )
 			? $progression_service->obtenir_progression_membres_batch( $unique_adherent_ids )
 			: array();
+		$seen_member_ids     = array();
 
 		foreach ( $users as $user ) {
 			if ( ! ( $user instanceof WP_User ) || empty( $user_prog_keys[ $user->ID ] ) ) {
@@ -149,146 +169,140 @@ class Group_Service {
 			$progression_keys = $user_prog_keys[ $user->ID ];
 
 			foreach ( $progression_keys as $key ) {
-				$meta_entries     = get_user_meta( $user->ID, $key, false );
-				$elements_valides = array();
-				$details          = array();
-				$key_member_id    = Progression_Service::extract_member_id_from_meta_key( $key );
-				$reset_watermark  = ( $key_member_id > 0 && isset( $table_progress_map[ $key_member_id ] ) )
-					? $table_progress_map[ $key_member_id ]['reset_watermark_at']
-					: null;
-				$reset_ts         = null !== $reset_watermark ? strtotime( $reset_watermark ) : false;
-
-				if ( $key_member_id > 0 && isset( $table_progress_map[ $key_member_id ] ) ) {
-					$elements_valides = $table_progress_map[ $key_member_id ]['elements_valides'];
-					$details          = $table_progress_map[ $key_member_id ]['details'];
+				$key_member_id = Progression_Service::extract_member_id_from_meta_key( $key );
+				if ( $key_member_id <= 0 || isset( $seen_member_ids[ $key_member_id ] ) ) {
+					continue;
 				}
 
-				if ( is_array( $meta_entries ) ) {
-					foreach ( $meta_entries as $entry ) {
-						if ( is_array( $entry ) && isset( $entry['element_id'] ) ) {
-							$elem_id = (int) $entry['element_id'];
-							if ( $elem_id <= 0 ) {
-								continue;
-							}
-							if ( false !== $reset_ts ) {
-								$entry_ts = isset( $entry['date'] ) ? strtotime( (string) $entry['date'] ) : false;
-								if ( false !== $entry_ts && $entry_ts < $reset_ts ) {
-									continue;
-								}
-							}
-							if ( ! isset( $details[ $elem_id ] ) ) {
-								$elements_valides[]  = $elem_id;
-								$details[ $elem_id ] = array(
-									'date'       => isset( $entry['date'] ) ? (string) $entry['date'] : '',
-									'time_spent' => isset( $entry['time_spent'] ) ? (int) $entry['time_spent'] : null,
-									'attempts'   => isset( $entry['attempts'] ) ? (int) $entry['attempts'] : null,
-									'source'     => isset( $entry['source'] ) ? (string) $entry['source'] : '',
-								);
-							}
-						}
-					}
+				$adh_post = get_post( $key_member_id );
+				if ( ! $adh_post instanceof WP_Post || 'adherent' !== $adh_post->post_type ) {
+					continue;
 				}
 
-				// Garder des IDs uniques et ordonnés.
-				$elements_valides = array_values( array_unique( $elements_valides ) );
-
-				// Déterminer le nom et prénom en fonction de la clé d'identité.
-				$nom           = (string) $user->last_name;
-				$prenom        = (string) $user->first_name;
-				$display_name  = (string) $user->display_name;
-				$display_id    = (int) $user->ID;
-				$identity_type = 'user';
-				$parent_user   = null;
-				$adherent_id   = 0;
-
-				if ( '_roi_element_valide' !== $key ) {
-					$identity = str_replace( '_roi_element_valide_', '', $key );
-					if ( str_starts_with( $identity, 'member_' ) ) {
-						$identity_type = 'member';
-						$adherent_id   = (int) str_replace( 'member_', '', $identity );
-						$display_id    = $adherent_id;
-						$adh_post      = get_post( $adherent_id );
-						$first_name    = (string) get_post_meta( $adherent_id, '_dame_first_name', true );
-						$adh_prenom    = '' !== $first_name ? $first_name : (string) get_post_meta( $adherent_id, '_dame_prenom', true );
-						$last_name     = (string) get_post_meta( $adherent_id, '_dame_last_name', true );
-						$birth_name    = (string) get_post_meta( $adherent_id, '_dame_birth_name', true );
-						$adh_nom       = '' !== $last_name ? $last_name : ( '' !== $birth_name ? $birth_name : (string) get_post_meta( $adherent_id, '_dame_nom', true ) );
-
-						if ( ! empty( $adh_nom ) || ! empty( $adh_prenom ) ) {
-							$nom          = ! empty( $adh_nom ) ? (string) $adh_nom : '';
-							$prenom       = ! empty( $adh_prenom ) ? (string) $adh_prenom : '';
-							$display_name = trim( $prenom . ' ' . $nom );
-						} elseif ( $adh_post ) {
-							$display_name = (string) $adh_post->post_title;
-							$prenom       = $display_name;
-							$nom          = '';
-						}
-
-						$parent_user = array(
-							'id'           => (int) $user->ID,
-							'display_name' => (string) $user->display_name,
-						);
-					} elseif ( str_starts_with( $identity, 'rep_' ) ) {
-						$identity_type = 'parent';
-						$display_name  = $user->display_name . ' (Parent)';
-					} elseif ( 'wp_virtual' === $identity ) {
-						$identity_type = 'admin';
-						$display_name  = $user->display_name . ' (Admin)';
-					}
-				}
-
-				if ( empty( $nom ) && empty( $prenom ) ) {
-					$prenom = $display_name;
-					$nom    = '';
-				}
-
-				// Récupération des groupes dame_group et des cours assignés pour l'élève.
-				$student_groups      = array();
-				$assigned_course_ids = array();
-
-				if ( 'member' === $identity_type && $adherent_id > 0 ) {
-					if ( taxonomy_exists( 'dame_group' ) ) {
-						$terms = get_the_terms( $adherent_id, 'dame_group' );
-						if ( is_array( $terms ) && ! empty( $terms ) ) {
-							foreach ( $terms as $t ) {
-								if ( $t instanceof \WP_Term ) {
-									$student_groups[] = array(
-										'id'   => (int) $t->term_id,
-										'name' => html_entity_decode( (string) $t->name, ENT_QUOTES | ENT_HTML5, 'UTF-8' ),
-										'slug' => (string) $t->slug,
-									);
-								}
-							}
-						}
-					}
-
-					$group_ids = array_column( $student_groups, 'id' );
-					foreach ( $restricted_courses as $rc ) {
-						if ( in_array( $adherent_id, $rc['members'], true ) || ! empty( array_intersect( $group_ids, $rc['groups'] ) ) ) {
-							$assigned_course_ids[] = $rc['id'];
-						}
-					}
-				}
-
-				$groupe[] = array(
-					'id'                  => $user->ID . '__' . $key,
-					'display_id'          => $display_id,
-					'identity_type'       => $identity_type,
-					'parent_user'         => $parent_user,
-					'nom'                 => $nom,
-					'prenom'              => $prenom,
-					'display_name'        => $display_name,
-					'groups'              => $student_groups,
-					'assigned_course_ids' => $assigned_course_ids,
-					'elements_valides'    => $elements_valides,
-					'details'             => (object) $details,
+				$seen_member_ids[ $key_member_id ] = true;
+				$groupe[]                          = $this->build_member_group_entry(
+					$key_member_id,
+					$user->ID . '__' . $key,
+					$table_progress_map[ $key_member_id ] ?? array(
+						'elements_valides'   => array(),
+						'details'            => array(),
+						'reset_watermark_at' => null,
+					),
+					$restricted_courses,
+					array(
+						'id'           => (int) $user->ID,
+						'display_name' => (string) $user->display_name,
+					)
 				);
 			}
+		}
+
+		// Ajouter les adhérents présents dans roi_progression sans clé usermeta associée (ex: sync EEA ou lien direct).
+		foreach ( $unique_adherent_ids as $mid ) {
+			if ( isset( $seen_member_ids[ $mid ] ) ) {
+				continue;
+			}
+			$adh_post = get_post( $mid );
+			if ( ! $adh_post instanceof WP_Post || 'adherent' !== $adh_post->post_type ) {
+				continue;
+			}
+			$seen_member_ids[ $mid ] = true;
+			$groupe[]                = $this->build_member_group_entry(
+				$mid,
+				'member_' . $mid,
+				$table_progress_map[ $mid ] ?? array(
+					'elements_valides'   => array(),
+					'details'            => array(),
+					'reset_watermark_at' => null,
+				),
+				$restricted_courses,
+				null
+			);
 		}
 
 		wp_cache_set( $cache_key, $groupe, 'roi_chess', 300 );
 
 		return $groupe;
+	}
+
+	/**
+	 * Builds a normalized group progression row for a DAME adherent.
+	 *
+	 * @param int                                  $adherent_id        DAME adherent post ID.
+	 * @param string                               $row_id             Composite row identifier.
+	 * @param array{
+	 *     elements_valides: list<int>,
+	 *     details: array<int, array{date: string, time_spent: ?int, attempts: ?int, source: string}>,
+	 *     reset_watermark_at: ?string
+	 * }                                           $prog_data          Member progression data.
+	 * @param array<int, array{id: int, groups: list<int>, members: list<int>}> $restricted_courses Restricted course metadata.
+	 * @param array{id: int, display_name: string}|null $parent_user   Optional linked WP user summary.
+	 * @return array<string, mixed>
+	 */
+	private function build_member_group_entry(
+		int $adherent_id,
+		string $row_id,
+		array $prog_data,
+		array $restricted_courses,
+		?array $parent_user
+	): array {
+		$adh_post   = get_post( $adherent_id );
+		$first_name = (string) get_post_meta( $adherent_id, '_dame_first_name', true );
+		$adh_prenom = '' !== $first_name ? $first_name : (string) get_post_meta( $adherent_id, '_dame_prenom', true );
+		$last_name  = (string) get_post_meta( $adherent_id, '_dame_last_name', true );
+		$birth_name = (string) get_post_meta( $adherent_id, '_dame_birth_name', true );
+		$adh_nom    = '' !== $last_name ? $last_name : ( '' !== $birth_name ? $birth_name : (string) get_post_meta( $adherent_id, '_dame_nom', true ) );
+
+		$nom          = ! empty( $adh_nom ) ? $adh_nom : '';
+		$prenom       = ! empty( $adh_prenom ) ? $adh_prenom : '';
+		$display_name = trim( $prenom . ' ' . $nom );
+
+		if ( '' === $display_name && $adh_post instanceof WP_Post ) {
+			$display_name = (string) $adh_post->post_title;
+			$prenom       = $display_name;
+		}
+		if ( '' === $nom && '' === $prenom ) {
+			$prenom = $display_name;
+		}
+
+		$student_groups      = array();
+		$assigned_course_ids = array();
+
+		if ( taxonomy_exists( 'dame_group' ) ) {
+			$terms = get_the_terms( $adherent_id, 'dame_group' );
+			if ( is_array( $terms ) && ! empty( $terms ) ) {
+				foreach ( $terms as $t ) {
+					if ( $t instanceof \WP_Term ) {
+						$student_groups[] = array(
+							'id'   => (int) $t->term_id,
+							'name' => html_entity_decode( (string) $t->name, ENT_QUOTES | ENT_HTML5, 'UTF-8' ),
+							'slug' => (string) $t->slug,
+						);
+					}
+				}
+			}
+		}
+
+		$group_ids = array_column( $student_groups, 'id' );
+		foreach ( $restricted_courses as $rc ) {
+			if ( in_array( $adherent_id, $rc['members'], true ) || ! empty( array_intersect( $group_ids, $rc['groups'] ) ) ) {
+				$assigned_course_ids[] = $rc['id'];
+			}
+		}
+
+		return array(
+			'id'                  => $row_id,
+			'display_id'          => $adherent_id,
+			'identity_type'       => 'member',
+			'parent_user'         => $parent_user,
+			'nom'                 => $nom,
+			'prenom'              => $prenom,
+			'display_name'        => $display_name,
+			'groups'              => $student_groups,
+			'assigned_course_ids' => $assigned_course_ids,
+			'elements_valides'    => array_values( array_unique( $prog_data['elements_valides'] ) ),
+			'details'             => (object) $prog_data['details'],
+		);
 	}
 
 	/**

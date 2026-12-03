@@ -12,9 +12,12 @@ namespace ROI\Tests;
 use PHPUnit\Framework\TestCase;
 use ROI\API\REST\Devices_Controller;
 use ROI\API\REST\Games_Controller;
+use ROI\API\REST\Parcours_Controller;
 use ROI\API\REST\Permissions_Helper;
 use ROI\API\REST\Progression_Controller;
 use ROI\Core\Activator;
+use ROI\Services\Progression\Group_Service;
+use ROI\Services\Progression\Progression_Service;
 use WP_Error;
 use WP_REST_Request;
 use WP_REST_Response;
@@ -413,11 +416,13 @@ class OfflineProgressionAndGamesTest extends TestCase {
 		WpTestState::update_post_meta( 71, '_dame_first_name', 'Élodie' );
 		WpTestState::update_post_meta( 71, '_dame_last_name', 'Martin' );
 		WpTestState::update_post_meta( 71, '_dame_email', 'foyer@example.com' );
+		WpTestState::set_object_terms( 71, 'dame_saison_adhesion', array( 10 ) );
 
 		WpTestState::add_post( 72, 'adherent', 'Marc Martin' );
 		WpTestState::update_post_meta( 72, '_dame_first_name', 'Marc' );
 		WpTestState::update_post_meta( 72, '_dame_last_name', 'Martin' );
 		WpTestState::update_post_meta( 72, '_dame_email', 'foyer@example.com' );
+		WpTestState::set_object_terms( 72, 'dame_saison_adhesion', array( 10 ) );
 
 		// WP user #30 with unaccented "Elodie Martin" matching #71 via accent-folded disambiguation.
 		$user30             = WpTestState::add_user( 30, array( 'membre' ), 'foyer@example.com', 'Elodie Martin' );
@@ -468,5 +473,190 @@ class OfflineProgressionAndGamesTest extends TestCase {
 		$this->assertTrue( $this->progression->check_adherent_permissions( $get_req ) );
 		$elements = $this->progression->obtenir_progression( $get_req )->get_data();
 		$this->assertSame( array( 301, 302 ), $elements );
+	}
+
+	public function test_inactive_member_is_rejected_with_403_across_progression_and_parcours(): void {
+		$parcours = new Parcours_Controller();
+
+		// Member 53 is an inactive former adherent whose child 51 IS active on season 10.
+		WpTestState::add_post( 53, 'adherent', 'Parent Ancien' );
+		WpTestState::update_post_meta( 53, '_dame_email', 'parent@example.com' );
+		WpTestState::add_user( 11, array( 'membre' ), 'parent@example.com', 'Parent Ancien' );
+		WpTestState::$current_user_id = 11;
+
+		// Selecting inactive member_53 must be rejected with 403 on POST/GET progression & GET parcours.
+		$post_inactive = new WP_REST_Request( 'POST', '/roi/v1/progression' );
+		$post_inactive->set_header( 'X-Selected-Identity', 'member_53' );
+		$post_inactive->set_param( 'element_id', 301 );
+		$err_post = $this->progression->enregistrer_progression( $post_inactive );
+		$this->assertInstanceOf( WP_Error::class, $err_post );
+		$this->assertSame( 403, $err_post->get_error_data()['status'] );
+		$this->assertSame( 'adherent_inactive', $err_post->get_error_code() );
+
+		$get_inactive = new WP_REST_Request( 'GET', '/roi/v1/progression' );
+		$get_inactive->set_header( 'X-Selected-Identity', 'member_53' );
+		$err_get = $this->progression->obtenir_progression( $get_inactive );
+		$this->assertInstanceOf( WP_Error::class, $err_get );
+		$this->assertSame( 403, $err_get->get_error_data()['status'] );
+
+		$parcours_inactive = new WP_REST_Request( 'GET', '/roi/v1/parcours' );
+		$parcours_inactive->set_header( 'X-Selected-Identity', 'member_53' );
+		$err_parcours = $parcours->get_parcours( $parcours_inactive );
+		$this->assertInstanceOf( WP_Error::class, $err_parcours );
+		$this->assertSame( 403, $err_parcours->get_error_data()['status'] );
+
+		// Switching to active child member_51 works normally.
+		$post_child = new WP_REST_Request( 'POST', '/roi/v1/progression' );
+		$post_child->set_header( 'X-Selected-Identity', 'member_51' );
+		$post_child->set_param( 'element_id', 301 );
+		$res_child = $this->progression->enregistrer_progression( $post_child );
+		$this->assertInstanceOf( WP_REST_Response::class, $res_child );
+		$this->assertSame( 1, $res_child->get_data()['validated_count'] );
+	}
+
+	public function test_admin_with_active_adherent_redirects_wp_virtual_and_unlinked_admin_uses_free_access_noop(): void {
+		global $wpdb;
+		$parcours = new Parcours_Controller();
+
+		// Case 1: Admin #40 ALSO has an active adherent #81.
+		WpTestState::add_post( 81, 'adherent', 'Admin Adherent' );
+		WpTestState::update_post_meta( 81, '_dame_email', 'admin_adh@example.com' );
+		WpTestState::set_object_terms( 81, 'dame_saison_adhesion', array( 10 ) );
+		WpTestState::add_user( 40, array( 'administrator' ), 'admin_adh@example.com', 'Admin Adherent' );
+		WpTestState::$current_user_id = 40;
+
+		$post_admin_adh = new WP_REST_Request( 'POST', '/roi/v1/progression' );
+		$post_admin_adh->set_header( 'X-Selected-Identity', 'wp_virtual' );
+		$post_admin_adh->set_param( 'element_id', 301 );
+		$res_admin_adh = $this->progression->enregistrer_progression( $post_admin_adh );
+		$this->assertInstanceOf( WP_REST_Response::class, $res_admin_adh );
+		$this->assertSame( 1, $res_admin_adh->get_data()['validated_count'] );
+		$this->assertCount( 1, $wpdb->progression );
+		$row = array_values( $wpdb->progression )[0];
+		$this->assertSame( 81, (int) $row['member_id'] );
+		$this->assertEmpty( get_user_meta( 40, '_roi_element_valide_wp_virtual', false ) );
+
+		// Visible on EEA scope=device for admin_adh@example.com.
+		$act_req = new WP_REST_Request( 'POST', '/roi/v1/devices/activate' );
+		$act_req->set_param( 'device_name', 'Tablette Admin' );
+		$act_req->set_param( 'requested_mode', 'individual' );
+		$token = $this->devices->activate_device( $act_req )->get_data()['device_token'];
+
+		WpTestState::$current_user_id = 0;
+		$scope_req                    = new WP_REST_Request( 'GET', '/roi/v1/progression' );
+		$scope_req->set_header( 'X-ROI-Device-Token', $token );
+		$scope_req->set_param( 'scope', 'device' );
+		$this->assertTrue( $this->progression->check_adherent_permissions( $scope_req ) );
+		$profiles = $this->progression->obtenir_progression( $scope_req )->get_data()['profiles'];
+		$this->assertCount( 1, $profiles );
+		$this->assertSame( 81, $profiles[0]['member_id'] );
+		$this->assertSame( array( 301 ), $profiles[0]['elements_valides'] );
+
+		// Case 2: Pure Admin #41 without active adherent uses free-access no-op.
+		WpTestState::add_user( 41, array( 'administrator' ), 'pure_admin@example.com', 'Pure Admin' );
+		WpTestState::$current_user_id = 41;
+
+		$post_pure = new WP_REST_Request( 'POST', '/roi/v1/progression' );
+		$post_pure->set_header( 'X-Selected-Identity', 'wp_virtual' );
+		$post_pure->set_param( 'element_id', 302 );
+		$res_pure = $this->progression->enregistrer_progression( $post_pure );
+		$this->assertInstanceOf( WP_REST_Response::class, $res_pure );
+		$this->assertFalse( $res_pure->get_data()['persisted'] );
+		$this->assertTrue( $res_pure->get_data()['free_access'] );
+		$this->assertCount( 1, $wpdb->progression );
+		$this->assertEmpty( get_user_meta( 41, '_roi_element_valide_wp_virtual', false ) );
+
+		$get_pure = new WP_REST_Request( 'GET', '/roi/v1/progression' );
+		$get_pure->set_header( 'X-Selected-Identity', 'wp_virtual' );
+		$this->assertSame( array(), $this->progression->obtenir_progression( $get_pure )->get_data() );
+
+		$parcours_pure = new WP_REST_Request( 'GET', '/roi/v1/parcours' );
+		$parcours_pure->set_header( 'X-Selected-Identity', 'wp_virtual' );
+		$parcours_res = $parcours->get_parcours( $parcours_pure );
+		$this->assertInstanceOf( WP_REST_Response::class, $parcours_res );
+		$this->assertCount( 1, $parcours_res->get_data() );
+	}
+
+	public function test_non_adherent_representative_is_blocked_with_403(): void {
+		$parcours = new Parcours_Controller();
+
+		WpTestState::add_user( 11, array( 'membre' ), 'parent@example.com', 'Parent Dupont' );
+		WpTestState::$current_user_id = 11;
+
+		$post_req = new WP_REST_Request( 'POST', '/roi/v1/progression' );
+		$post_req->set_header( 'X-Selected-Identity', 'rep_123456' );
+		$post_req->set_param( 'element_id', 301 );
+		$err = $this->progression->enregistrer_progression( $post_req );
+		$this->assertInstanceOf( WP_Error::class, $err );
+		$this->assertSame( 403, $err->get_error_data()['status'] );
+		$this->assertSame( 'adherent_required', $err->get_error_code() );
+
+		$get_req = new WP_REST_Request( 'GET', '/roi/v1/progression' );
+		$get_req->set_header( 'X-Selected-Identity', 'rep_123456' );
+		$err_get = $this->progression->obtenir_progression( $get_req );
+		$this->assertInstanceOf( WP_Error::class, $err_get );
+		$this->assertSame( 403, $err_get->get_error_data()['status'] );
+
+		$parcours_req = new WP_REST_Request( 'GET', '/roi/v1/parcours' );
+		$parcours_req->set_header( 'X-Selected-Identity', 'rep_123456' );
+		$err_parcours = $parcours->get_parcours( $parcours_req );
+		$this->assertInstanceOf( WP_Error::class, $err_parcours );
+		$this->assertSame( 403, $err_parcours->get_error_data()['status'] );
+	}
+
+	public function test_migrate_legacy_virtual_usermeta_and_group_service_excludes_phantoms(): void {
+		global $wpdb;
+
+		WpTestState::add_post( 91, 'adherent', 'Coach Adherent' );
+		WpTestState::update_post_meta( 91, '_dame_first_name', 'Coach' );
+		WpTestState::update_post_meta( 91, '_dame_last_name', 'Adherent' );
+		WpTestState::update_post_meta( 91, '_dame_email', 'coach@example.com' );
+		WpTestState::set_object_terms( 91, 'dame_saison_adhesion', array( 10 ) );
+
+		WpTestState::add_user( 50, array( 'entraineur' ), 'coach@example.com', 'Coach Adherent' );
+		WpTestState::add_user( 51, array( 'administrator' ), 'pure_admin@example.com', 'Pure Admin' );
+
+		add_user_meta(
+			50,
+			'_roi_element_valide_wp_virtual',
+			array(
+				'element_id' => 301,
+				'date'       => '2026-11-10 10:00:00',
+			)
+		);
+		add_user_meta(
+			50,
+			'_roi_element_valide_rep_abc',
+			array(
+				'element_id' => 302,
+				'date'       => '2026-11-11 10:00:00',
+			)
+		);
+		add_user_meta(
+			51,
+			'_roi_element_valide_wp_virtual',
+			array(
+				'element_id' => 301,
+				'date'       => '2026-11-12 10:00:00',
+			)
+		);
+
+		$service  = new Progression_Service();
+		$migrated = $service->migrate_legacy_virtual_usermeta();
+
+		$this->assertSame( 2, $migrated );
+		$this->assertCount( 2, $wpdb->progression );
+		$this->assertEmpty( get_user_meta( 50, '_roi_element_valide_wp_virtual', false ) );
+		$this->assertEmpty( get_user_meta( 50, '_roi_element_valide_rep_abc', false ) );
+		$this->assertNotEmpty( get_user_meta( 51, '_roi_element_valide_wp_virtual', false ) );
+
+		// Group_Service must expose only member #91 (from roi_progression) and zero Admin/Parent phantom rows.
+		Group_Service::flush_group_progression_cache();
+		$group_service = new Group_Service();
+		$rows          = $group_service->obtenir_progression_groupe( array( 'administrator', 'entraineur', 'membre' ) );
+		$this->assertCount( 1, $rows );
+		$this->assertSame( 'member', $rows[0]['identity_type'] );
+		$this->assertSame( 91, $rows[0]['display_id'] );
+		$this->assertSame( array( 301, 302 ), $rows[0]['elements_valides'] );
 	}
 }

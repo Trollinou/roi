@@ -27,6 +27,11 @@ class Permissions_Helper {
 	public const DEFAULT_ROLES = array( 'administrator', 'staff', 'entraineur', 'editor', 'membre' );
 
 	/**
+	 * Privileged roles eligible for free-access Apprentissage mode when not linked to an active adherent.
+	 */
+	public const PRIVILEGED_ROLES = array( 'administrator', 'entraineur', 'staff', 'editor' );
+
+	/**
 	 * Returns the list of allowed WordPress roles for the Apprentissage module.
 	 *
 	 * @return array<string>
@@ -39,6 +44,35 @@ class Permissions_Helper {
 		}
 
 		return array_values( array_map( 'strval', $allowed_roles ) );
+	}
+
+	/**
+	 * Checks whether the current user holds a privileged role (admin, trainer, staff, or editor).
+	 *
+	 * @return bool
+	 */
+	public static function is_privileged_role(): bool {
+		if ( ! is_user_logged_in() ) {
+			return false;
+		}
+
+		$user  = wp_get_current_user();
+		$roles = (array) $user->roles;
+
+		return ! empty( array_intersect( self::PRIVILEGED_ROLES, $roles ) );
+	}
+
+	/**
+	 * Checks whether the current user is a privileged account without an active DAME adherent link.
+	 *
+	 * @return bool
+	 */
+	public static function is_free_access_privileged_user(): bool {
+		if ( ! self::is_privileged_role() ) {
+			return false;
+		}
+
+		return ( new Dame_Bridge_Service() )->get_direct_member_id_for_user( get_current_user_id(), true ) === 0;
 	}
 
 	/**

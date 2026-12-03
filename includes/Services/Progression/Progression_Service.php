@@ -345,12 +345,13 @@ class Progression_Service {
 			}
 		}
 
-		// Also merge _roi_element_valide for WP users directly linked to one of the requested adherents.
+		// Also merge _roi_element_valide and legacy _roi_element_valide_wp_virtual for WP users directly linked to one of the requested adherents.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 		$default_rows = $wpdb->get_results(
 			$wpdb->prepare(
-				"SELECT user_id, meta_value FROM {$wpdb->usermeta} WHERE meta_key = %s",
-				'_roi_element_valide'
+				"SELECT user_id, meta_value FROM {$wpdb->usermeta} WHERE meta_key IN (%s, %s)",
+				'_roi_element_valide',
+				'_roi_element_valide_wp_virtual'
 			)
 		);
 
@@ -367,7 +368,7 @@ class Progression_Service {
 					continue;
 				}
 				if ( ! array_key_exists( $uid, $user_member_map ) ) {
-					$user_member_map[ $uid ] = $bridge->get_direct_member_id_for_user( $uid );
+					$user_member_map[ $uid ] = $bridge->get_direct_member_id_for_user( $uid, false );
 				}
 				$mid = $user_member_map[ $uid ];
 				if ( $mid > 0 && isset( $result[ $mid ] ) ) {
@@ -629,6 +630,131 @@ class Progression_Service {
 		}
 
 		return $did_any;
+	}
+
+	/**
+	 * Migrates legacy wp_usermeta entries (_roi_element_valide_wp_virtual, _roi_element_valide,
+	 * and _roi_element_valide_rep_*) into {$wpdb->prefix}roi_progression for directly linked adherents.
+	 *
+	 * @return int Number of newly migrated progression rows.
+	 */
+	public function migrate_legacy_virtual_usermeta(): int {
+		global $wpdb;
+
+		$table    = $wpdb->prefix . 'roi_progression';
+		$rep_like = $wpdb->esc_like( '_roi_element_valide_rep_' ) . '%';
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+		$rows = $wpdb->get_results(
+			$wpdb->prepare(
+				"SELECT user_id, meta_key, meta_value FROM {$wpdb->usermeta}
+				WHERE meta_key IN (%s, %s) OR meta_key LIKE %s",
+				'_roi_element_valide_wp_virtual',
+				'_roi_element_valide',
+				$rep_like
+			)
+		);
+
+		if ( ! is_array( $rows ) || empty( $rows ) ) {
+			return 0;
+		}
+
+		$bridge          = new Dame_Bridge_Service();
+		$user_member_map = array();
+		$keys_to_delete  = array();
+		$migrated_count  = 0;
+		$now_utc         = gmdate( 'Y-m-d H:i:s' );
+
+		foreach ( $rows as $row ) {
+			if ( ! is_object( $row ) || ! isset( $row->user_id, $row->meta_key, $row->meta_value ) ) {
+				continue;
+			}
+
+			$uid      = (int) $row->user_id;
+			$meta_key = (string) $row->meta_key;
+			if ( $uid <= 0 || '' === $meta_key ) {
+				continue;
+			}
+
+			if ( ! array_key_exists( $uid, $user_member_map ) ) {
+				$user_member_map[ $uid ] = $bridge->get_direct_member_id_for_user( $uid, false );
+			}
+
+			$member_id = $user_member_map[ $uid ];
+			if ( $member_id <= 0 ) {
+				continue;
+			}
+
+			$entry = maybe_unserialize( $row->meta_value );
+			if ( ! is_array( $entry ) || ! isset( $entry['element_id'] ) ) {
+				continue;
+			}
+
+			$elem_id = (int) $entry['element_id'];
+			if ( $elem_id <= 0 ) {
+				continue;
+			}
+
+			$post = get_post( $elem_id );
+			if ( ! $post instanceof WP_Post || ! in_array( $post->post_type, array( 'roi_exercice', 'roi_lecon', 'roi_video' ), true ) ) {
+				continue;
+			}
+
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+			$existing_id = $wpdb->get_var(
+				$wpdb->prepare(
+					'SELECT id FROM %i WHERE member_id = %d AND element_id = %d LIMIT 1',
+					$table,
+					$member_id,
+					$elem_id
+				)
+			);
+
+			if ( empty( $existing_id ) ) {
+				$raw_date     = isset( $entry['date'] ) ? (string) $entry['date'] : '';
+				$parsed_ts    = '' !== $raw_date ? strtotime( $raw_date ) : false;
+				$validated_at = false !== $parsed_ts ? gmdate( 'Y-m-d H:i:s', $parsed_ts ) : $now_utc;
+				$time_spent   = isset( $entry['time_spent'] ) ? max( 0, (int) $entry['time_spent'] ) : 0;
+				$attempts     = isset( $entry['attempts'] ) ? max( 1, (int) $entry['attempts'] ) : 1;
+				$raw_source   = isset( $entry['source'] ) ? sanitize_key( (string) $entry['source'] ) : 'online';
+				$source       = in_array( $raw_source, array( 'club', 'offline', 'online' ), true ) ? $raw_source : 'online';
+
+				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery
+				$wpdb->insert(
+					$table,
+					array(
+						'member_id'         => $member_id,
+						'element_id'        => $elem_id,
+						'validated_at'      => $validated_at,
+						'time_spent'        => $time_spent,
+						'attempts'          => $attempts,
+						'source'            => $source,
+						'client_event_uuid' => null,
+						'reset_at'          => null,
+						'updated_at'        => $now_utc,
+					),
+					array( '%d', '%d', '%s', '%d', '%d', '%s', '%s', '%s', '%s' )
+				);
+				++$migrated_count;
+			}
+
+			if ( '_roi_element_valide_wp_virtual' === $meta_key || str_starts_with( $meta_key, '_roi_element_valide_rep_' ) ) {
+				$keys_to_delete[ $uid . ':' . $meta_key ] = array(
+					'user_id'  => $uid,
+					'meta_key' => $meta_key,
+				);
+			}
+		}
+
+		foreach ( $keys_to_delete as $pair ) {
+			delete_user_meta( $pair['user_id'], $pair['meta_key'] );
+		}
+
+		if ( $migrated_count > 0 || ! empty( $keys_to_delete ) ) {
+			Group_Service::flush_group_progression_cache();
+		}
+
+		return $migrated_count;
 	}
 
 	/**

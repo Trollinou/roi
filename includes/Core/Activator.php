@@ -210,7 +210,7 @@ class Activator {
 				}
 
 				if ( ! array_key_exists( $user_id, $user_member_map ) ) {
-					$user_member_map[ $user_id ] = $bridge->get_direct_member_id_for_user( $user_id );
+					$user_member_map[ $user_id ] = $bridge->get_direct_member_id_for_user( $user_id, false );
 				}
 
 				$direct_member_id = $user_member_map[ $user_id ];

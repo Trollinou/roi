@@ -321,21 +321,23 @@ class Parcours_Controller {
 		}
 
 		$user               = wp_get_current_user();
-		$selected_identity  = (string) $request->get_header( 'X-Selected-Identity' );
+		$selected_identity  = trim( (string) $request->get_header( 'X-Selected-Identity' ) );
 		$active_adherent_id = 0;
 
-		if ( ! empty( $selected_identity ) && str_starts_with( $selected_identity, 'member_' ) ) {
+		if ( '' !== $selected_identity && str_starts_with( $selected_identity, 'member_' ) ) {
 			$active_adherent_id = (int) str_replace( 'member_', '', $selected_identity );
-		} elseif ( ! empty( $selected_identity ) && is_numeric( $selected_identity ) ) {
+		} elseif ( '' !== $selected_identity && is_numeric( $selected_identity ) ) {
 			$active_adherent_id = (int) $selected_identity;
 		}
+
+		$bridge = new Dame_Bridge_Service();
 
 		if ( $device instanceof Device_Context_DTO ) {
 			if ( $active_adherent_id > 0 && ! Permissions_Helper::can_access_member_in_context( $active_adherent_id, $device ) ) {
 				$active_adherent_id = 0;
 			}
 			if ( $active_adherent_id <= 0 && $device->is_individual() ) {
-				$linked_ids = ( new Dame_Bridge_Service() )->get_active_member_ids_for_individual(
+				$linked_ids = $bridge->get_active_member_ids_for_individual(
 					$device->activated_by_user_id,
 					$device->activation_email
 				);
@@ -343,10 +345,37 @@ class Parcours_Controller {
 					$active_adherent_id = $linked_ids[0];
 				}
 			}
-		} elseif ( $active_adherent_id <= 0 && $user->ID > 0 ) {
-			$meta_adh = get_user_meta( $user->ID, '_dame_adherent_id', true );
-			if ( ! empty( $meta_adh ) && is_numeric( $meta_adh ) ) {
-				$active_adherent_id = (int) $meta_adh;
+		} else {
+			if ( $active_adherent_id > 0 ) {
+				if ( ! Permissions_Helper::can_access_member( $active_adherent_id ) ) {
+					return new WP_Error(
+						'rest_forbidden',
+						__( 'Accès refusé pour cet adhérent.', 'roi' ),
+						array( 'status' => 403 )
+					);
+				}
+				if ( ! $bridge->is_member_active( $active_adherent_id, true ) ) {
+					return new WP_Error(
+						'adherent_inactive',
+						__( 'Cet adhérent n\'est pas actif sur la saison en cours.', 'roi' ),
+						array( 'status' => 403 )
+					);
+				}
+			} elseif ( '' === $selected_identity || 'wp_virtual' === $selected_identity || str_starts_with( $selected_identity, 'rep_' ) ) {
+				$active_adherent_id = $bridge->get_direct_member_id_for_user( (int) $user->ID, true );
+				if ( $active_adherent_id <= 0 && ! Permissions_Helper::is_privileged_role() ) {
+					return new WP_Error(
+						'adherent_required',
+						__( 'L\'apprentissage est réservé aux adhérents actifs.', 'roi' ),
+						array( 'status' => 403 )
+					);
+				}
+			} else {
+				return new WP_Error(
+					'invalid_identity',
+					__( 'Identité sélectionnée invalide.', 'roi' ),
+					array( 'status' => 403 )
+				);
 			}
 		}
 
