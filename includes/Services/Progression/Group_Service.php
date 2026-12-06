@@ -384,7 +384,8 @@ class Group_Service {
 	 *     groups: list<array{id: int, name: string, slug: string}>,
 	 *     assigned_course_ids: list<int>,
 	 *     elements_valides: list<int>,
-	 *     reset_watermark_at: ?string
+	 *     reset_watermark_at: ?string,
+	 *     avatar: ?array{piece: string, piece_color: string, piece_set: string, bg_color: string, updated_at: string}
 	 * }>
 	 */
 	public function obtenir_profils_appareil( Device_Context_DTO $device ): array {
@@ -451,6 +452,7 @@ class Group_Service {
 		}
 
 		$progress_map = ( new Progression_Service() )->obtenir_progression_membres_batch( $member_ids );
+		$avatars_map  = ( new Avatar_Service() )->get_avatars_batch( $member_ids );
 		$profiles     = array();
 
 		foreach ( $member_ids as $member_id ) {
@@ -492,6 +494,7 @@ class Group_Service {
 				'assigned_course_ids' => $assigned_course_ids,
 				'elements_valides'    => $prog['elements_valides'],
 				'reset_watermark_at'  => $prog['reset_watermark_at'],
+				'avatar'              => $avatars_map[ $member_id ] ?? null,
 			);
 		}
 

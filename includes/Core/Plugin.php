@@ -46,13 +46,28 @@ class Plugin {
 			2
 		);
 
-		// Register offline game idempotency meta on roi_partie.
+		// Register offline game idempotency meta on roi_partie and member avatar meta on adherent.
 		add_action(
 			'init',
 			static function (): void {
 				register_post_meta(
 					'roi_partie',
 					'_roi_game_client_uuid',
+					array(
+						'type'              => 'string',
+						'single'            => true,
+						'default'           => '',
+						'show_in_rest'      => true,
+						'sanitize_callback' => 'sanitize_text_field',
+						'auth_callback'     => static function ( bool $allowed, string $meta_key, int $post_id ): bool {
+							return \ROI\API\REST\Permissions_Helper::is_trainer_or_admin() || current_user_can( 'edit_post', $post_id );
+						},
+					)
+				);
+
+				register_post_meta(
+					'adherent',
+					\ROI\Services\Progression\Avatar_Service::META_KEY,
 					array(
 						'type'              => 'string',
 						'single'            => true,
@@ -80,6 +95,7 @@ class Plugin {
 				( new \ROI\API\REST\Progression_Controller() )->register_routes();
 				( new \ROI\API\REST\Config_Controller() )->register_routes();
 				( new \ROI\API\REST\Devices_Controller() )->register_routes();
+				( new \ROI\API\REST\Profiles_Controller() )->register_routes();
 			}
 		);
 

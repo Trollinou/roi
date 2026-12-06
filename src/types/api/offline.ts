@@ -50,6 +50,39 @@ export interface DeviceManifestResponse {
 	};
 }
 
+export type ProfileAvatarPiece = 'pawn' | 'knight' | 'bishop' | 'rook' | 'queen' | 'king';
+export type ProfileAvatarPieceColor = 'white' | 'black';
+export type ProfileAvatarPieceSet =
+	| 'cburnett'
+	| 'merida'
+	| 'alpha'
+	| 'cardinal'
+	| 'dubrovny'
+	| 'fantasy'
+	| 'firi'
+	| 'maestro'
+	| 'tatiana'
+	| 'staunty';
+export type ProfileAvatarBgColor =
+	| 'blue'
+	| 'emerald'
+	| 'amber'
+	| 'rose'
+	| 'violet'
+	| 'cyan'
+	| 'orange'
+	| 'indigo'
+	| 'teal'
+	| 'pink';
+
+export interface ProfileAvatar {
+	piece: ProfileAvatarPiece;
+	piece_color: ProfileAvatarPieceColor;
+	piece_set: ProfileAvatarPieceSet;
+	bg_color: ProfileAvatarBgColor;
+	updated_at: string; // ISO-8601 UTC
+}
+
 export interface OfflineMinimizedProfile {
 	member_id: number;
 	nom: string;
@@ -59,6 +92,25 @@ export interface OfflineMinimizedProfile {
 	assigned_course_ids: number[];
 	elements_valides: number[];
 	reset_watermark_at: string | null;
+	avatar?: ProfileAvatar | null;
+}
+
+export interface OfflineAvatarPushItem {
+	member_id: number;
+	avatar: ProfileAvatar;
+}
+
+export interface OfflineAvatarPushRequest {
+	avatars: OfflineAvatarPushItem[];
+}
+
+export type OfflineAvatarPushStatus = 'accepted' | 'ignored_older' | 'forbidden';
+
+export interface OfflineAvatarBatchResponse {
+	results: Array< {
+		member_id: number;
+		status: OfflineAvatarPushStatus;
+	} >;
 }
 
 export interface OfflineDeviceProfilesResponse {

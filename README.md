@@ -143,7 +143,7 @@ Le plugin expose plusieurs points de terminaison REST sous le namespace `/wp-jso
 *   **Catalogue des cours :** `GET /wp-json/roi/v1/parcours`
     *   **Description :** Récupère la liste des cours et playlists ordonnés, filtrés automatiquement selon le profil et les groupes de l'élève (avec indicateurs `is_assigned`, `unlocked_by_assignment`, `modified` et en-tête HTTP `X-ROI-Catalog-Version`). En mode `club` (ou entraîneur/admin), `include_all_audiences=1` retourne tous les cours publiés avec leurs règles d'audience.
 *   **Profils & progressions hors-ligne (`EEA`) :** `GET /wp-json/roi/v1/progression?scope=device`
-    *   **Description :** Retourne `{ profiles: OfflineMinimizedProfile[] }` (projection minimisée RGPD : aucune adresse email, téléphone, date de naissance ni représentant légal) depuis `{$wpdb->prefix}roi_progression`.
+    *   **Description :** Retourne `{ profiles: OfflineMinimizedProfile[] }` (projection minimisée RGPD : aucune adresse email, téléphone, date de naissance ni représentant légal, incluant l'avatar optionnel `avatar: ProfileAvatar | null`) depuis `{$wpdb->prefix}roi_progression` et `_roi_member_avatar`.
 *   **Enregistrement par lots (`EEA`) :** `POST /wp-json/roi/v1/progression`
     *   **Description :** Supporte le mode unitaire (compatible adhérents sans compte WordPress via `member_id`) et le mode batch `events[]` (`1` à `200` événements) idempotent (`client_event_uuid`) avec arbitrage du watermark `reset_at` (`stale_after_reset`).
 *   **Assigner ou retirer un cours :** `POST /wp-json/roi/v1/progression/assigner-cours`
@@ -156,6 +156,7 @@ Authentification par en-tête `X-ROI-Device-Token` (et `X-ROI-Device-Id` optionn
 *   **Activer depuis session WP/JWT :** `POST /wp-json/roi/v1/devices/activate` (`individual` pour tout rôle autorisé, `club` réservé aux entraîneurs/administrateurs).
 *   **Appairer un poste Club :** `POST /wp-json/roi/v1/devices/pair` (code court 8 caractères à usage unique, rate-limit strict IP 5 essais / 15 min → `429`).
 *   **Manifeste différentiel léger :** `GET /wp-json/roi/v1/devices/manifest?since_catalog=...&ack_catalog=...` (`< 5 Ko`, delta calculé sur ring buffer de 20 snapshots).
+*   **Synchronisation LWW des avatars de profil (`EEA`) :** `POST /wp-json/roi/v1/profiles/avatar` (authentifiée par `X-ROI-Device-Token` / `X-ROI-Device-Id`, validation stricte des champs et arbitrage *last-write-wins* sur `updated_at`).
 *   **Administration entraîneur/admin :** `GET /wp-json/roi/v1/devices`, `DELETE /wp-json/roi/v1/devices/{uuid}` (révocation avec `allow_final_flush`), `POST /wp-json/roi/v1/devices/pairing-codes` (TTL 15 min), et `POST /wp-json/roi/v1/devices/catalog/force-reset` (forçage `full_reset_required`).
 
 ## Comment Utiliser

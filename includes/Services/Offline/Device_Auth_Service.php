@@ -274,7 +274,7 @@ class Device_Auth_Service {
 	}
 
 	/**
-	 * Checks if the request targets POST /progression or POST /games (eligible for final flush).
+	 * Checks if the request targets POST /progression, /games, or /profiles/avatar (eligible for final flush).
 	 *
 	 * @param WP_REST_Request $request REST request.
 	 * @return bool
@@ -286,7 +286,9 @@ class Device_Auth_Service {
 
 		$route = rtrim( (string) $request->get_route(), '/' );
 
-		return str_ends_with( $route, '/progression' ) || str_ends_with( $route, '/games' );
+		return str_ends_with( $route, '/progression' )
+			|| str_ends_with( $route, '/games' )
+			|| str_ends_with( $route, '/profiles/avatar' );
 	}
 
 	/**

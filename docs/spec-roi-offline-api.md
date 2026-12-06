@@ -145,7 +145,7 @@ CREATE TABLE {$wpdb->prefix}roi_progression (
   - Vérifie l'état de l'appareil et les droits associés :
     - Si `status === 'revoked'` -> retourne `WP_Error( 'roi_device_revoked', ..., [ 'status' => 403, 'allow_final_flush' => false ] )`.
     - Si mode `'individual'` et que le compte activateur / l'adhésion associée n'est plus actif (fin de saison ou rôle apprentissage retiré) -> retourne `WP_Error( 'roi_subscription_expired', ..., [ 'status' => 403, 'allow_final_flush' => (bool) $row->allow_final_flush ] )`.
-    - Cas spécifique du **final flush** : si `allow_final_flush === true` et que l'endpoint appelé est `POST /progression` ou `POST /games`, autoriser uniquement cet ultime envoi avant que le client ne purge ses données.
+    - Cas spécifique du **final flush** : si `allow_final_flush === true` et que l'endpoint appelé est `POST /progression`, `POST /games` ou `POST /profiles/avatar`, autoriser uniquement cet ultime envoi avant que le client ne purge ses données.
 
 ### 3.2. Évolution de `ROI\API\REST\Permissions_Helper`
 
@@ -192,7 +192,7 @@ CREATE TABLE {$wpdb->prefix}roi_progression (
   - Les identités absentes, `wp_virtual` ou `rep_*` sont redirigées vers `get_direct_member_id_for_user( $user_id, true )` ; si aucun adhérent actif n'est résolu : retourne `200 []` pour `is_privileged_role()` (mode accès libre) et `403 adherent_required` sinon.
 - **Nouveau paramètre optionnel `scope=device`** (uniquement lorsque l'authentification est de type `X-ROI-Device-Token`) :
   - Retourne `{ profiles: OfflineMinimizedProfile[] }` contenant tous les profils autorisés pour l'appareil (`club` : tous les adhérents actifs sur la saison / fenêtre FFE `07-01` → `09-30` ; `individual` : les adhérents actifs liés à `activation_email` / `activated_by_user_id`) au format strictement minimisé RGPD :
-    - `member_id`, `nom`, `prenom`, `display_name`, `groups` (`[{ id, name, slug }]`), `assigned_course_ids`, `elements_valides`, `reset_watermark_at`.
+    - `member_id`, `nom`, `prenom`, `display_name`, `groups` (`[{ id, name, slug }]`), `assigned_course_ids`, `elements_valides`, `reset_watermark_at`, `avatar` (`ProfileAvatar | null`, stocké en post meta `_roi_member_avatar` sur le CPT `adherent`).
   - `Progression_Service::obtenir_progression_membres_batch()` fusionne `roi_progression` avec les entrées `wp_usermeta` éligibles (`_roi_element_valide_member_{id}`, `_roi_element_valide` et `_roi_element_valide_wp_virtual` à lien direct univoque) tout en respectant le watermark `reset_watermark_at` (`validated_at >= reset_at`).
   - **Exclusion RGPD stricte** : aucune adresse email, téléphone, adresse postale, date de naissance ni représentant légal n'est exposé sur cet endpoint.
 
@@ -233,6 +233,16 @@ CREATE TABLE {$wpdb->prefix}roi_progression (
 - **Nouveaux paramètres optionnels (`args`)** :
   - `client_uuid` (`string` UUID v4) sur une soumission unitaire : vérifié sur `_roi_game_client_uuid` pour `member_id` avant création du post `roi_partie`. Si déjà présent, retourner `200` avec `{ success: true, id: $existing_id, status: 'duplicate_ignored' }`.
   - `games` (`array` de `1` à `50` objets `OfflineGamePushItem`) pour l'envoi groupé depuis `EEA`. Chaque élément valide `can_access_member_in_context()`, dédoublonne via `_roi_game_client_uuid` et retourne `{ results: Array<{ client_uuid, status, id? }> }`.
+
+### 4.5. `Profiles_Controller` (`POST /wp-json/roi/v1/profiles/avatar`)
+- **Permission** : `Device_Auth_Service::authenticate_request( $request )` (`X-ROI-Device-Token` requis + `X-ROI-Device-Id` vérifié si présent ; éligible au *final flush* si `allow_final_flush === true` ; `403 roi_device_revoked` / `roi_subscription_expired` sinon).
+- **Paramètre `avatars`** (`array` de `1` à `200` objets `{ member_id, avatar }`, validation déclarative WP 7.1 via `Avatar_Service::validate_avatars_batch_param`) :
+  - `piece` : `pawn | knight | bishop | rook | queen | king`
+  - `piece_color` : `white | black`
+  - `piece_set` : `cburnett | merida | alpha | cardinal | dubrovny | fantasy | firi | maestro | tatiana | staunty`
+  - `bg_color` : `blue | emerald | amber | rose | violet | cyan | orange | indigo | teal | pink`
+  - `updated_at` : chaîne ISO-8601 UTC normalisée (`YYYY-MM-DDTHH:mm:ss.sssZ`, précision microseconde pour l'arbitrage).
+- **Règles serveur (`Avatar_Service::enregistrer_batch`)** : contrôle de périmètre par entrée via `Permissions_Helper::can_access_member_in_context()` (retourne `{ member_id, status: "forbidden" }` en HTTP `200` sans bloquer le lot), comparaison LWW (*last-write-wins*) sur `updated_at` (`accepted` si absent, plus récent ou retry identique ; `ignored_older` si plus ancien), stockage JSON dans la post meta `_roi_member_avatar` (enregistrée sur `adherent` via `register_post_meta()` avec `show_in_rest => true`).
 
 ---
 
@@ -311,6 +321,39 @@ export interface DeviceManifestResponse {
 	};
 }
 
+export type ProfileAvatarPiece = 'pawn' | 'knight' | 'bishop' | 'rook' | 'queen' | 'king';
+export type ProfileAvatarPieceColor = 'white' | 'black';
+export type ProfileAvatarPieceSet =
+	| 'cburnett'
+	| 'merida'
+	| 'alpha'
+	| 'cardinal'
+	| 'dubrovny'
+	| 'fantasy'
+	| 'firi'
+	| 'maestro'
+	| 'tatiana'
+	| 'staunty';
+export type ProfileAvatarBgColor =
+	| 'blue'
+	| 'emerald'
+	| 'amber'
+	| 'rose'
+	| 'violet'
+	| 'cyan'
+	| 'orange'
+	| 'indigo'
+	| 'teal'
+	| 'pink';
+
+export interface ProfileAvatar {
+	piece: ProfileAvatarPiece;
+	piece_color: ProfileAvatarPieceColor;
+	piece_set: ProfileAvatarPieceSet;
+	bg_color: ProfileAvatarBgColor;
+	updated_at: string; // ISO-8601 UTC
+}
+
 export interface OfflineMinimizedProfile {
 	member_id: number;
 	nom: string;
@@ -320,6 +363,25 @@ export interface OfflineMinimizedProfile {
 	assigned_course_ids: number[];
 	elements_valides: number[];
 	reset_watermark_at: string | null;
+	avatar?: ProfileAvatar | null;
+}
+
+export interface OfflineAvatarPushItem {
+	member_id: number;
+	avatar: ProfileAvatar;
+}
+
+export interface OfflineAvatarPushRequest {
+	avatars: OfflineAvatarPushItem[];
+}
+
+export type OfflineAvatarPushStatus = 'accepted' | 'ignored_older' | 'forbidden';
+
+export interface OfflineAvatarBatchResponse {
+	results: Array< {
+		member_id: number;
+		status: OfflineAvatarPushStatus;
+	} >;
 }
 
 export interface OfflineProgressPushItem {
@@ -381,7 +443,9 @@ export interface ContenuBatchResponse {
 | `includes/API/REST/Parcours_Controller.php` | Modifier | Support Device Token, `include_all_audiences=1`, en-tête `X-ROI-Catalog-Version`, invalidation manifeste dans `delete_parcours_cache()`. |
 | `includes/API/REST/Contenu_Controller.php` | Modifier | Support Device Token, `media_urls` via `Html_Processor`, endpoint batch `GET /contenu?ids=...`. |
 | `includes/Services/Progression/Progression_Service.php` | Modifier | Persistance sur `roi_progression` (avec repli `wp_usermeta`), `enregistrer_batch()`, `reset_watermark_at`. |
-| `includes/Services/Progression/Group_Service.php` | Modifier | Lecture unifiée depuis `roi_progression` + projection minimisée RGPD `scope=device`. |
+| `includes/Services/Progression/Group_Service.php` | Modifier | Lecture unifiée depuis `roi_progression` + projection minimisée RGPD `scope=device` (incluant `avatar`). |
+| `includes/Services/Progression/Avatar_Service.php` | Créer | Validation stricte des avatars, résolution LWW sur `updated_at` et persistance `_roi_member_avatar`. |
+| `includes/API/REST/Profiles_Controller.php` | Créer | Endpoint `POST /profiles/avatar` authentifié par Device Token. |
 | `includes/API/REST/Progression_Controller.php` | Modifier | Support Device Token, `GET ?scope=device`, `POST` batch `events[]`, `reset_at` sur `/reset`. |
 | `includes/Services/Games/Game_Service.php` | Créer | Service métier extrait de `Games_Controller` + dédoublonnage `_roi_game_client_uuid`. |
 | `includes/API/REST/Games_Controller.php` | Modifier | Délégation vers `Game_Service`, support Device Token sur `POST`, `client_uuid` et batch `games[]`. |
@@ -424,5 +488,8 @@ Avant toute fusion sur la branche principale :
    - Événement avec `validated_at_client < reset_at` -> `stale_after_reset` (la progression reste réinitialisée).
    - Renvoi d'une partie avec même `client_uuid` -> `duplicate_ignored`, un seul post `roi_partie` créé.
 6. **Révocation & Final Flush** :
-   - Un appareil révoqué (`allow_final_flush = 0`) reçoit `403 roi_device_revoked` sur `/manifest`, `/progression`, `/games`, `/parcours` et `/contenu`.
-   - Un appareil expiré avec `allow_final_flush = 1` peut effectuer un dernier `POST /progression` / `POST /games` avant verrouillage.
+   - Un appareil révoqué (`allow_final_flush = 0`) reçoit `403 roi_device_revoked` sur `/manifest`, `/progression`, `/games`, `/profiles/avatar`, `/parcours` et `/contenu`.
+   - Un appareil expiré avec `allow_final_flush = 1` peut effectuer un dernier `POST /progression` / `POST /games` / `POST /profiles/avatar` avant verrouillage.
+7. **Avatars de Profils EEA (`OfflineProfileAvatarTest.php`)** :
+   - `GET /progression?scope=device` expose `avatar: null` par défaut puis l'objet `ProfileAvatar` persisté.
+   - `POST /profiles/avatar` valide les listes autorisées (`piece`, `piece_color`, `piece_set`, `bg_color`, ISO-8601 UTC), isole les membres hors périmètre en HTTP `200` (`status: 'forbidden'`), arbitre les écritures en LWW (`accepted` / `ignored_older`) et respecte l'authentification appareil + *final flush*.
