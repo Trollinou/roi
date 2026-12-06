@@ -24,7 +24,7 @@ La PWA autonome hors-ligne **EEA** (*École d'Échecs Autonome*, servie sous `ht
 
 ### 2.1. Nouvelles Tables SQL (`dbDelta()`)
 
-À exécuter dans `ROI\Core\Activator::activate()` (et lors des montées de version contrôlées via l'option `roi_db_version`, actuellement `'1.0.2'`, enregistrée avec `'autoload' => false`).
+À exécuter dans `ROI\Core\Activator::activate()` (et lors des montées de version contrôlées via l'option `roi_db_version`, alignée sur `ROI_VERSION`, enregistrée avec `'autoload' => false`).
 
 #### Table 1 : `{$wpdb->prefix}roi_offline_devices`
 ```sql

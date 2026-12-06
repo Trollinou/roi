@@ -448,10 +448,7 @@ class Devices_Controller {
 		$delta            = $manifest_service->compute_delta( $since_str );
 
 		$season_info = ( new Dame_Bridge_Service() )->get_current_season_info();
-		$min_version = (string) get_option( 'roi_min_required_eea_version', '1.0.0' );
-		if ( '' === trim( $min_version ) ) {
-			$min_version = '1.0.0';
-		}
+		$min_version = self::get_min_required_eea_version();
 
 		return new WP_REST_Response(
 			array(
@@ -873,5 +870,23 @@ class Devices_Controller {
 			return $remote_addr;
 		}
 		return 'unknown';
+	}
+
+	/**
+	 * Resolves the minimum required EEA app version from DAME_PWA_VERSION (with filter override).
+	 *
+	 * @return string
+	 */
+	public static function get_min_required_eea_version(): string {
+		$raw_version     = defined( 'DAME_PWA_VERSION' ) ? \constant( 'DAME_PWA_VERSION' ) : null;
+		$default_version = ( is_string( $raw_version ) && '' !== trim( $raw_version ) )
+			? trim( $raw_version )
+			: '1.0.0';
+
+		$filtered = apply_filters( 'roi_min_required_eea_version', $default_version );
+
+		return ( is_string( $filtered ) && '' !== trim( $filtered ) )
+			? trim( $filtered )
+			: $default_version;
 	}
 }

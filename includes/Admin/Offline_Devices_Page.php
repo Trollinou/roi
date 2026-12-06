@@ -26,11 +26,6 @@ class Offline_Devices_Page {
 	public const PAGE_SLUG = 'roi-offline-devices';
 
 	/**
-	 * Option storing the minimum required EEA app version.
-	 */
-	public const MIN_EEA_VERSION_OPTION = 'roi_min_required_eea_version';
-
-	/**
 	 * Hook suffix returned by add_submenu_page().
 	 *
 	 * @var string
@@ -167,16 +162,6 @@ class Offline_Devices_Page {
 			} else {
 				$this->add_notice( __( 'Appareil révoqué avec succès.', 'roi' ), 'success' );
 			}
-		} elseif ( 'save_min_version' === $action ) {
-			check_admin_referer( 'roi_offline_save_min_version' );
-			$min_ver = isset( $_POST['min_required_eea_version'] )
-				? sanitize_text_field( wp_unslash( (string) $_POST['min_required_eea_version'] ) )
-				: '1.0.0';
-			if ( '' === trim( $min_ver ) ) {
-				$min_ver = '1.0.0';
-			}
-			update_option( self::MIN_EEA_VERSION_OPTION, $min_ver, false );
-			$this->add_notice( __( 'Version minimale EEA enregistrée.', 'roi' ), 'success' );
 		} elseif ( 'force_catalog_reset' === $action ) {
 			check_admin_referer( 'roi_offline_force_catalog_reset' );
 			$reset = ( new Catalog_Manifest_Service() )->force_full_reset();
@@ -209,7 +194,6 @@ class Offline_Devices_Page {
 		$eea_url      = home_url( '/' . ( '' !== $eea_slug ? $eea_slug : 'eea' ) . '/' );
 		$user_id      = get_current_user_id();
 		$last_code    = get_transient( 'roi_offline_last_code_' . $user_id );
-		$min_version  = (string) get_option( self::MIN_EEA_VERSION_OPTION, '1.0.0' );
 		$catalog_meta = ( new Catalog_Manifest_Service() )->get_catalog_meta();
 		$devices      = $this->fetch_devices_for_table();
 		$page_notices = $this->consume_notices();
@@ -337,33 +321,8 @@ class Offline_Devices_Page {
 
 				<section class="roi-offline-card roi-offline-card--maintenance" aria-labelledby="roi-offline-maintenance-heading">
 					<h2 id="roi-offline-maintenance-heading" class="roi-offline-card__title">
-						<?php esc_html_e( 'Maintenance & Version minimale EEA', 'roi' ); ?>
+						<?php esc_html_e( 'Maintenance du catalogue', 'roi' ); ?>
 					</h2>
-
-					<form method="post" action="<?php echo esc_url( $page_action ); ?>" class="roi-offline-form">
-						<?php wp_nonce_field( 'roi_offline_save_min_version' ); ?>
-						<input type="hidden" name="roi_offline_action" value="save_min_version" />
-						<p class="roi-offline-form__field">
-							<label for="roi-min-eea-version" class="roi-offline-form__label">
-								<?php esc_html_e( 'Version minimale requise de EEA', 'roi' ); ?>
-							</label>
-							<input
-								id="roi-min-eea-version"
-								name="min_required_eea_version"
-								type="text"
-								maxlength="32"
-								class="regular-text"
-								value="<?php echo esc_attr( $min_version ); ?>"
-							/>
-						</p>
-						<p>
-							<button type="submit" class="button button-secondary">
-								<?php esc_html_e( 'Enregistrer la version minimale', 'roi' ); ?>
-							</button>
-						</p>
-					</form>
-
-					<hr class="roi-offline-card__sep" />
 
 					<p class="roi-offline-card__desc">
 						<?php

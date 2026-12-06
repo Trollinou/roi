@@ -409,7 +409,9 @@ class OfflineProgressionAndGamesTest extends TestCase {
 	public function test_migrate_usermeta_direct_email_shared_household_and_wp_session_write(): void {
 		global $wpdb;
 
-		$this->assertSame( '1.0.2', Activator::DB_VERSION );
+		Activator::maybe_upgrade_database();
+		$this->assertSame( ROI_VERSION, get_option( Activator::DB_VERSION_OPTION ) );
+		$this->assertFalse( WpTestState::$options_autoload[ Activator::DB_VERSION_OPTION ] );
 
 		// Shared household email without legal_rep meta: #71 Élodie Martin and #72 Marc Martin.
 		WpTestState::add_post( 71, 'adherent', 'Élodie Martin' );

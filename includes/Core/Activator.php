@@ -16,12 +16,7 @@ namespace ROI\Core;
 class Activator {
 
 	/**
-	 * Database schema version for ROI offline and progression tables.
-	 */
-	public const DB_VERSION = '1.0.2';
-
-	/**
-	 * WordPress option storing the installed DB schema version.
+	 * WordPress option storing the installed DB schema version (synced to ROI_VERSION).
 	 */
 	public const DB_VERSION_OPTION = 'roi_db_version';
 
@@ -51,19 +46,19 @@ class Activator {
 	}
 
 	/**
-	 * Runs schema creation and idempotent migrations when DB_VERSION changes.
+	 * Runs schema creation and idempotent migrations when ROI_VERSION changes.
 	 *
 	 * @return void
 	 */
 	public static function maybe_upgrade_database(): void {
-		if ( (string) get_option( self::DB_VERSION_OPTION, '' ) === self::DB_VERSION ) {
+		if ( (string) get_option( self::DB_VERSION_OPTION, '' ) === ROI_VERSION ) {
 			return;
 		}
 
 		self::create_tables();
 		self::migrate_usermeta_progression();
 
-		update_option( self::DB_VERSION_OPTION, self::DB_VERSION, false );
+		update_option( self::DB_VERSION_OPTION, ROI_VERSION, false );
 	}
 
 	/**

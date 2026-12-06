@@ -234,6 +234,17 @@ class DevicesAuthAndRolesTest extends TestCase {
 		$this->assertSame( 'expired', $manifest_data['device_status'] );
 		$this->assertTrue( $manifest_data['allow_final_flush'] );
 
+		$expected_min_version = defined( 'DAME_PWA_VERSION' ) ? DAME_PWA_VERSION : '1.0.0';
+		$this->assertSame( $expected_min_version, $manifest_data['min_required_app_version'] );
+
+		add_filter(
+			'roi_min_required_eea_version',
+			static fn(): string => '1.14.8'
+		);
+		$filtered_manifest = $this->devices->get_manifest( $manifest_req )->get_data();
+		$this->assertSame( '1.14.8', $filtered_manifest['min_required_app_version'] );
+		remove_all_filters( 'roi_min_required_eea_version' );
+
 		$flush_prog = new WP_REST_Request( 'POST', '/roi/v1/progression' );
 		$flush_prog->set_header( 'X-ROI-Device-Token', $exp_data['device_token'] );
 		$this->assertTrue( Permissions_Helper::check_apprentissage_access( $flush_prog ) );

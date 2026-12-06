@@ -271,8 +271,8 @@ L'écran **ROI > Appareils Hors-Ligne** (accessible aux rôles `administrator` e
 * Cliquer sur **Révoquer** invalide immédiatement le jeton (`403 roi_device_revoked`). Cochez *Autoriser un dernier envoi avant verrouillage* si vous souhaitez laisser un appareil sain remonter ses dernières validations avant sa purge locale.
 * La résolution des adhérents actifs repose sur le contrat `DAME` (`docs/spec-dame-offline-season-contract.md`), incluant la fenêtre FFE de chevauchement de saison **`07-01` → `09-30`**.
 
-### 4. Maintenance & Version minimale
-* **Version minimale requise de EEA** : stockée dans l'option `roi_min_required_eea_version` (`autoload => false`) et exposée par `GET /wp-json/roi/v1/devices/manifest`.
+### 4. Maintenance du catalogue
+* **Version minimale requise de EEA** : déduite automatiquement de la constante `DAME_PWA_VERSION` du plugin `dame-pwa` (personnalisable via le filtre PHP `roi_min_required_eea_version`, repli `'1.0.0'`) et exposée par `GET /wp-json/roi/v1/devices/manifest`.
 * **Forcer la resynchronisation complète du catalogue** : en cas d'incohérence détectée dans la base locale des appareils, ce bouton incrémente l'époque du catalogue (`catalog_epoch`) et purge l'historique différentiel afin d'imposer `full_reset_required: true` au prochain manifeste.
 
 
