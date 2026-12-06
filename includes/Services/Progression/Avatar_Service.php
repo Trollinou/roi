@@ -14,6 +14,8 @@ use DateTimeZone;
 use Exception;
 use ROI\API\REST\Permissions_Helper;
 use ROI\DTO\Device_Context_DTO;
+use ROI\Services\Offline\Dame_Bridge_Service;
+use WP_User;
 
 /**
  * Class Avatar_Service
@@ -209,13 +211,56 @@ class Avatar_Service {
 	}
 
 	/**
+	 * Resolves and batch-loads avatars for all active DAME members linked to a WordPress user
+	 * (own adherent cards and associated children / legal representative links).
+	 *
+	 * @param WP_User $user Authenticated WordPress user.
+	 * @return array<int, ProfileAvatar|null>
+	 */
+	public function get_avatars_for_user( WP_User $user ): array {
+		$user_id = (int) $user->ID;
+		if ( $user_id <= 0 ) {
+			return array();
+		}
+
+		$member_ids = ( new Dame_Bridge_Service() )->get_active_member_ids_for_individual(
+			$user_id,
+			(string) $user->user_email
+		);
+
+		if ( empty( $member_ids ) ) {
+			return array();
+		}
+
+		_prime_post_caches( $member_ids, true, false );
+
+		return $this->get_avatars_batch( $member_ids );
+	}
+
+	/**
+	 * Checks whether the current request context (EEA device or WP JWT user) may write a member's avatar.
+	 *
+	 * @param int                     $member_id DAME adherent post ID.
+	 * @param Device_Context_DTO|null $device    Authenticated offline device context, or null for WP JWT.
+	 * @return bool
+	 */
+	private function can_write_member_avatar( int $member_id, ?Device_Context_DTO $device ): bool {
+		if ( null !== $device ) {
+			return Permissions_Helper::can_access_member_in_context( $member_id, $device );
+		}
+
+		return Permissions_Helper::can_access_member( $member_id )
+			&& ( new Dame_Bridge_Service() )->is_member_active( $member_id, true );
+	}
+
+	/**
 	 * Persists a batch of member avatar updates with scope verification and LWW resolution.
 	 *
-	 * @param array<int, mixed>  $items  Batch items containing member_id and avatar.
-	 * @param Device_Context_DTO $device Authenticated device context.
+	 * @param array<int, mixed>       $items  Batch items containing member_id and avatar.
+	 * @param Device_Context_DTO|null $device Authenticated device context, or null for WP JWT user session.
 	 * @return list<array{member_id: int, status: 'accepted'|'ignored_older'|'forbidden'}>
 	 */
-	public function enregistrer_batch( array $items, Device_Context_DTO $device ): array {
+	public function enregistrer_batch( array $items, ?Device_Context_DTO $device = null ): array {
 		$results = array();
 
 		foreach ( $items as $item ) {
@@ -228,7 +273,7 @@ class Avatar_Service {
 				continue;
 			}
 
-			if ( ! Permissions_Helper::can_access_member_in_context( $member_id, $device ) ) {
+			if ( ! $this->can_write_member_avatar( $member_id, $device ) ) {
 				$results[] = array(
 					'member_id' => $member_id,
 					'status'    => 'forbidden',

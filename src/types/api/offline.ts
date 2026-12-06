@@ -113,6 +113,10 @@ export interface OfflineAvatarBatchResponse {
 	} >;
 }
 
+export interface ProfileAvatarsMapResponse {
+	avatars: Record< string, ProfileAvatar | null >;
+}
+
 export interface OfflineDeviceProfilesResponse {
 	profiles: OfflineMinimizedProfile[];
 }

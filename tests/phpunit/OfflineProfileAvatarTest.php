@@ -123,7 +123,7 @@ class OfflineProfileAvatarTest extends TestCase {
 			)
 		);
 
-		$this->assertTrue( $this->profiles->check_device_permissions( $post_req ) );
+		$this->assertTrue( $this->profiles->check_avatar_write_permissions( $post_req ) );
 		$post_res = $this->profiles->enregistrer_avatars( $post_req );
 		$this->assertInstanceOf( WP_REST_Response::class, $post_res );
 		$this->assertSame( 200, $post_res->get_status() );
@@ -156,14 +156,14 @@ class OfflineProfileAvatarTest extends TestCase {
 
 		// Missing token -> 401.
 		$no_tok = new WP_REST_Request( 'POST', '/roi/v1/profiles/avatar' );
-		$res    = $this->profiles->check_device_permissions( $no_tok );
+		$res    = $this->profiles->check_avatar_write_permissions( $no_tok );
 		$this->assertInstanceOf( WP_Error::class, $res );
 		$this->assertSame( 401, $res->get_error_data()['status'] );
 
 		// Invalid token -> 403.
 		$bad_tok = new WP_REST_Request( 'POST', '/roi/v1/profiles/avatar' );
 		$bad_tok->set_header( 'X-ROI-Device-Token', 'invalid-token-value' );
-		$res_bad = $this->profiles->check_device_permissions( $bad_tok );
+		$res_bad = $this->profiles->check_avatar_write_permissions( $bad_tok );
 		$this->assertInstanceOf( WP_Error::class, $res_bad );
 		$this->assertSame( 403, $res_bad->get_error_data()['status'] );
 
@@ -171,7 +171,7 @@ class OfflineProfileAvatarTest extends TestCase {
 		$mismatch = new WP_REST_Request( 'POST', '/roi/v1/profiles/avatar' );
 		$mismatch->set_header( 'X-ROI-Device-Token', $device['device_token'] );
 		$mismatch->set_header( 'X-ROI-Device-Id', '00000000-0000-4000-8000-000000000000' );
-		$res_mismatch = $this->profiles->check_device_permissions( $mismatch );
+		$res_mismatch = $this->profiles->check_avatar_write_permissions( $mismatch );
 		$this->assertInstanceOf( WP_Error::class, $res_mismatch );
 		$this->assertSame( 'roi_device_id_mismatch', $res_mismatch->get_error_code() );
 		$this->assertSame( 403, $res_mismatch->get_error_data()['status'] );
@@ -186,7 +186,7 @@ class OfflineProfileAvatarTest extends TestCase {
 
 		$revoked_post = new WP_REST_Request( 'POST', '/roi/v1/profiles/avatar' );
 		$revoked_post->set_header( 'X-ROI-Device-Token', $device['device_token'] );
-		$res_revoked = $this->profiles->check_device_permissions( $revoked_post );
+		$res_revoked = $this->profiles->check_avatar_write_permissions( $revoked_post );
 		$this->assertInstanceOf( WP_Error::class, $res_revoked );
 		$this->assertSame( 'roi_device_revoked', $res_revoked->get_error_code() );
 		$this->assertSame( 403, $res_revoked->get_error_data()['status'] );
@@ -216,7 +216,7 @@ class OfflineProfileAvatarTest extends TestCase {
 				),
 			)
 		);
-		$this->assertTrue( $this->profiles->check_device_permissions( $flush_post ) );
+		$this->assertTrue( $this->profiles->check_avatar_write_permissions( $flush_post ) );
 		$flush_res = $this->profiles->enregistrer_avatars( $flush_post );
 		$this->assertInstanceOf( WP_REST_Response::class, $flush_res );
 		$this->assertSame( 200, $flush_res->get_status() );
@@ -228,7 +228,7 @@ class OfflineProfileAvatarTest extends TestCase {
 
 		$exp_post = new WP_REST_Request( 'POST', '/roi/v1/profiles/avatar' );
 		$exp_post->set_header( 'X-ROI-Device-Token', $device2['device_token'] );
-		$res_exp = $this->profiles->check_device_permissions( $exp_post );
+		$res_exp = $this->profiles->check_avatar_write_permissions( $exp_post );
 		$this->assertInstanceOf( WP_Error::class, $res_exp );
 		$this->assertSame( 'roi_subscription_expired', $res_exp->get_error_code() );
 		$this->assertSame( 403, $res_exp->get_error_data()['status'] );
@@ -336,7 +336,7 @@ class OfflineProfileAvatarTest extends TestCase {
 			)
 		);
 
-		$this->assertTrue( $this->profiles->check_device_permissions( $req ) );
+		$this->assertTrue( $this->profiles->check_avatar_write_permissions( $req ) );
 		$res = $this->profiles->enregistrer_avatars( $req );
 		$this->assertSame( 200, $res->get_status() );
 		$this->assertSame(
@@ -379,7 +379,7 @@ class OfflineProfileAvatarTest extends TestCase {
 			)
 		);
 
-		$this->assertTrue( $this->profiles->check_device_permissions( $club_req ) );
+		$this->assertTrue( $this->profiles->check_avatar_write_permissions( $club_req ) );
 		$club_res = $this->profiles->enregistrer_avatars( $club_req );
 		$this->assertSame( 200, $club_res->get_status() );
 		$this->assertSame(
@@ -409,7 +409,7 @@ class OfflineProfileAvatarTest extends TestCase {
 			$req = new WP_REST_Request( 'POST', '/roi/v1/profiles/avatar' );
 			$req->set_header( 'X-ROI-Device-Token', $device['device_token'] );
 			$req->set_param( 'avatars', $avatars );
-			$this->assertTrue( $this->profiles->check_device_permissions( $req ) );
+			$this->assertTrue( $this->profiles->check_avatar_write_permissions( $req ) );
 			return $this->profiles->enregistrer_avatars( $req )->get_data()['results'];
 		};
 
@@ -531,5 +531,162 @@ class OfflineProfileAvatarTest extends TestCase {
 		$this->assertSame( 'accepted', $res[0]['status'] );
 		$this->assertSame( 'ignored_older', $res[1]['status'] );
 		$this->assertSame( $v3, $service->get_member_avatar( 51 ) );
+	}
+
+	public function test_jwt_get_and_post_profiles_avatar_for_family_and_legal_rep(): void {
+		// Unauthenticated GET & POST -> 401.
+		WpTestState::$current_user_id = 0;
+		$unauth_get                   = $this->profiles->check_avatar_read_permissions();
+		$this->assertInstanceOf( WP_Error::class, $unauth_get );
+		$this->assertSame( 401, $unauth_get->get_error_data()['status'] );
+
+		$unauth_post = $this->profiles->check_avatar_write_permissions( new WP_REST_Request( 'POST', '/roi/v1/profiles/avatar' ) );
+		$this->assertInstanceOf( WP_Error::class, $unauth_post );
+		$this->assertSame( 401, $unauth_post->get_error_data()['status'] );
+
+		// Family user with subscriber role (legal rep rep_* without X-Selected-Identity):
+		// - Member 54: own active adherent post (_dame_email = parent@example.com)
+		// - Member 51: active linked child (_dame_legal_rep_1_email = parent@example.com)
+		// - Member 55: inactive linked child (no season tag)
+		// - Member 52: unrelated active member (other@example.com)
+		WpTestState::add_post( 54, 'adherent', 'Parent Dupont' );
+		WpTestState::update_post_meta( 54, '_dame_email', 'parent@example.com' );
+		WpTestState::set_object_terms( 54, 'dame_saison_adhesion', array( 10 ) );
+
+		WpTestState::add_post( 55, 'adherent', 'Enfant Inactif' );
+		WpTestState::update_post_meta( 55, '_dame_legal_rep_1_email', 'parent@example.com' );
+
+		// Device-Token-only request on GET /profiles/avatar is refused with 401.
+		WpTestState::add_user( 11, array( 'membre' ), 'parent@example.com', 'Parent Dupont' );
+		$device = $this->activate_device_for_user( 11, 'individual' );
+		$this->assertInstanceOf( WP_Error::class, $this->profiles->check_avatar_read_permissions() );
+
+		// Logged-in WP user without any linked active members -> {"avatars":{}} (JSON object, not []).
+		WpTestState::add_user( 19, array( 'subscriber' ), 'nobody@example.com', 'No Member' );
+		WpTestState::$current_user_id = 19;
+		$this->assertTrue( $this->profiles->check_avatar_read_permissions() );
+		$empty_res = $this->profiles->obtenir_avatars( new WP_REST_Request( 'GET', '/roi/v1/profiles/avatar' ) );
+		$this->assertInstanceOf( WP_REST_Response::class, $empty_res );
+		$this->assertSame( 200, $empty_res->get_status() );
+		$this->assertSame( '{"avatars":{}}', wp_json_encode( $empty_res->get_data() ) );
+
+		WpTestState::add_user( 21, array( 'subscriber' ), 'parent@example.com', 'Parent Rep' );
+		WpTestState::$current_user_id = 21;
+
+		// Pre-selection GET (no X-Selected-Identity) works and returns { "avatars": { "51": null, "54": null } }.
+		$this->assertTrue( $this->profiles->check_avatar_read_permissions() );
+		$get_res = $this->profiles->obtenir_avatars( new WP_REST_Request( 'GET', '/roi/v1/profiles/avatar' ) );
+		$this->assertInstanceOf( WP_REST_Response::class, $get_res );
+		$this->assertSame(
+			'{"avatars":{"51":null,"54":null}}',
+			wp_json_encode( $get_res->get_data() )
+		);
+
+		// POST in JWT mode: own (54) + linked child (51) accepted; unrelated (52) + inactive (55) forbidden.
+		$avatar_parent = array(
+			'piece'       => 'queen',
+			'piece_color' => 'white',
+			'piece_set'   => 'merida',
+			'bg_color'    => 'indigo',
+			'updated_at'  => '2026-12-06T11:00:00.000Z',
+		);
+		$avatar_child  = array(
+			'piece'       => 'knight',
+			'piece_color' => 'black',
+			'piece_set'   => 'cburnett',
+			'bg_color'    => 'emerald',
+			'updated_at'  => '2026-12-06T11:05:00.000Z',
+		);
+
+		$post_req = new WP_REST_Request( 'POST', '/roi/v1/profiles/avatar' );
+		$post_req->set_param(
+			'avatars',
+			array(
+				array(
+					'member_id' => 54,
+					'avatar'    => $avatar_parent,
+				),
+				array(
+					'member_id' => 51,
+					'avatar'    => $avatar_child,
+				),
+				array(
+					'member_id' => 52,
+					'avatar'    => $avatar_child,
+				),
+				array(
+					'member_id' => 55,
+					'avatar'    => $avatar_child,
+				),
+			)
+		);
+
+		$this->assertTrue( $this->profiles->check_avatar_write_permissions( $post_req ) );
+		$post_res = $this->profiles->enregistrer_avatars( $post_req );
+		$this->assertInstanceOf( WP_REST_Response::class, $post_res );
+		$this->assertSame( 200, $post_res->get_status() );
+		$this->assertSame(
+			array(
+				'results' => array(
+					array(
+						'member_id' => 54,
+						'status'    => 'accepted',
+					),
+					array(
+						'member_id' => 51,
+						'status'    => 'accepted',
+					),
+					array(
+						'member_id' => 52,
+						'status'    => 'forbidden',
+					),
+					array(
+						'member_id' => 55,
+						'status'    => 'forbidden',
+					),
+				),
+			),
+			$post_res->get_data()
+		);
+
+		// LWW in JWT mode: older write for 51 -> ignored_older.
+		$older_req = new WP_REST_Request( 'POST', '/roi/v1/profiles/avatar' );
+		$older_req->set_param(
+			'avatars',
+			array(
+				array(
+					'member_id' => 51,
+					'avatar'    => array(
+						'piece'       => 'pawn',
+						'piece_color' => 'white',
+						'piece_set'   => 'alpha',
+						'bg_color'    => 'rose',
+						'updated_at'  => '2026-12-06T11:04:59.999Z',
+					),
+				),
+			)
+		);
+		$this->assertTrue( $this->profiles->check_avatar_write_permissions( $older_req ) );
+		$older_res = $this->profiles->enregistrer_avatars( $older_req )->get_data();
+		$this->assertSame( 'ignored_older', $older_res['results'][0]['status'] );
+
+		// Subsequent GET /profiles/avatar reflects both saved avatars.
+		$get_after = $this->profiles->obtenir_avatars( new WP_REST_Request( 'GET', '/roi/v1/profiles/avatar' ) )->get_data();
+		$avatars   = (array) $get_after['avatars'];
+		$this->assertSame( $avatar_child, $avatars[51] );
+		$this->assertSame( $avatar_parent, $avatars[54] );
+
+		// Cross-sync: EEA GET /progression?scope=device sees the avatars written via JWT.
+		WpTestState::$current_user_id = 0;
+		$scope_req                    = new WP_REST_Request( 'GET', '/roi/v1/progression' );
+		$scope_req->set_header( 'X-ROI-Device-Token', $device['device_token'] );
+		$scope_req->set_param( 'scope', 'device' );
+		$this->assertTrue( $this->progression->check_adherent_permissions( $scope_req ) );
+		$profiles = $this->progression->obtenir_progression( $scope_req )->get_data()['profiles'];
+		$this->assertCount( 2, $profiles );
+		$this->assertSame( 51, $profiles[0]['member_id'] );
+		$this->assertSame( $avatar_child, $profiles[0]['avatar'] );
+		$this->assertSame( 54, $profiles[1]['member_id'] );
+		$this->assertSame( $avatar_parent, $profiles[1]['avatar'] );
 	}
 }

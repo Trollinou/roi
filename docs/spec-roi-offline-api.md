@@ -234,15 +234,17 @@ CREATE TABLE {$wpdb->prefix}roi_progression (
   - `client_uuid` (`string` UUID v4) sur une soumission unitaire : vérifié sur `_roi_game_client_uuid` pour `member_id` avant création du post `roi_partie`. Si déjà présent, retourner `200` avec `{ success: true, id: $existing_id, status: 'duplicate_ignored' }`.
   - `games` (`array` de `1` à `50` objets `OfflineGamePushItem`) pour l'envoi groupé depuis `EEA`. Chaque élément valide `can_access_member_in_context()`, dédoublonne via `_roi_game_client_uuid` et retourne `{ results: Array<{ client_uuid, status, id? }> }`.
 
-### 4.5. `Profiles_Controller` (`POST /wp-json/roi/v1/profiles/avatar`)
-- **Permission** : `Device_Auth_Service::authenticate_request( $request )` (`X-ROI-Device-Token` requis + `X-ROI-Device-Id` vérifié si présent ; éligible au *final flush* si `allow_final_flush === true` ; `403 roi_device_revoked` / `roi_subscription_expired` sinon).
-- **Paramètre `avatars`** (`array` de `1` à `200` objets `{ member_id, avatar }`, validation déclarative WP 7.1 via `Avatar_Service::validate_avatars_batch_param`) :
+### 4.5. `Profiles_Controller` (`GET|POST /wp-json/roi/v1/profiles/avatar`)
+- **Authentification & Permissions** :
+  - **`GET /profiles/avatar`** (mode PWA / JWT WordPress) : `check_avatar_read_permissions()` vérifie `is_user_logged_in()` uniquement (sans exiger `X-Selected-Identity` ni rôle apprentissage, afin de servir `SelectPersonPage.vue` et les représentants légaux `rep_*` sur `ProfilePage.vue` ; rejette les jetons d'appareil `X-ROI-Device-Token` en `401`). Retourne `{ "avatars": { "<member_id>": ProfileAvatar | null } }` pour tous les adhérents actifs liés à l'utilisateur (fiches propres + enfants associés, ou `{}` si aucun).
+  - **`POST /profiles/avatar`** (double mode EEA + PWA) : `check_avatar_write_permissions( $request )` accepte soit `X-ROI-Device-Token` / `X-ROI-Device-Id` (éligible au *final flush* si `allow_final_flush === true` ; `403 roi_device_revoked` / `roi_subscription_expired` sinon), soit une session / JWT WordPress (`is_user_logged_in()`, incluant les représentants légaux sans `X-Selected-Identity`).
+- **Paramètre `avatars` (`POST`)** (`array` de `1` à `200` objets `{ member_id, avatar }`, validation déclarative WP 7.1 via `Avatar_Service::validate_avatars_batch_param`) :
   - `piece` : `pawn | knight | bishop | rook | queen | king`
   - `piece_color` : `white | black`
   - `piece_set` : `cburnett | merida | alpha | cardinal | dubrovny | fantasy | firi | maestro | tatiana | staunty`
   - `bg_color` : `blue | emerald | amber | rose | violet | cyan | orange | indigo | teal | pink`
   - `updated_at` : chaîne ISO-8601 UTC normalisée (`YYYY-MM-DDTHH:mm:ss.sssZ`, précision microseconde pour l'arbitrage).
-- **Règles serveur (`Avatar_Service::enregistrer_batch`)** : contrôle de périmètre par entrée via `Permissions_Helper::can_access_member_in_context()` (retourne `{ member_id, status: "forbidden" }` en HTTP `200` sans bloquer le lot), comparaison LWW (*last-write-wins*) sur `updated_at` (`accepted` si absent, plus récent ou retry identique ; `ignored_older` si plus ancien), stockage JSON dans la post meta `_roi_member_avatar` (enregistrée sur `adherent` via `register_post_meta()` avec `show_in_rest => true`).
+- **Règles serveur (`Avatar_Service::enregistrer_batch`)** : contrôle de périmètre par entrée via `Permissions_Helper::can_access_member_in_context()` (mode EEA) ou `Permissions_Helper::can_access_member()` + `is_member_active()` (mode JWT) — retourne `{ member_id, status: "forbidden" }` en HTTP `200` sans bloquer le lot ; comparaison LWW (*last-write-wins*) sur `updated_at` (`accepted` si absent, plus récent ou retry identique ; `ignored_older` si plus ancien) ; stockage JSON dans la post meta `_roi_member_avatar` (enregistrée sur `adherent` via `register_post_meta()` avec `show_in_rest => true`).
 
 ---
 
@@ -384,6 +386,10 @@ export interface OfflineAvatarBatchResponse {
 	} >;
 }
 
+export interface ProfileAvatarsMapResponse {
+	avatars: Record< string, ProfileAvatar | null >;
+}
+
 export interface OfflineProgressPushItem {
 	client_event_uuid: string;
 	member_id: number;
@@ -445,7 +451,7 @@ export interface ContenuBatchResponse {
 | `includes/Services/Progression/Progression_Service.php` | Modifier | Persistance sur `roi_progression` (avec repli `wp_usermeta`), `enregistrer_batch()`, `reset_watermark_at`. |
 | `includes/Services/Progression/Group_Service.php` | Modifier | Lecture unifiée depuis `roi_progression` + projection minimisée RGPD `scope=device` (incluant `avatar`). |
 | `includes/Services/Progression/Avatar_Service.php` | Créer | Validation stricte des avatars, résolution LWW sur `updated_at` et persistance `_roi_member_avatar`. |
-| `includes/API/REST/Profiles_Controller.php` | Créer | Endpoint `POST /profiles/avatar` authentifié par Device Token. |
+| `includes/API/REST/Profiles_Controller.php` | Créer | Endpoints `GET /profiles/avatar` (JWT) et `POST /profiles/avatar` (EEA Device Token + JWT). |
 | `includes/API/REST/Progression_Controller.php` | Modifier | Support Device Token, `GET ?scope=device`, `POST` batch `events[]`, `reset_at` sur `/reset`. |
 | `includes/Services/Games/Game_Service.php` | Créer | Service métier extrait de `Games_Controller` + dédoublonnage `_roi_game_client_uuid`. |
 | `includes/API/REST/Games_Controller.php` | Modifier | Délégation vers `Game_Service`, support Device Token sur `POST`, `client_uuid` et batch `games[]`. |
@@ -490,6 +496,7 @@ Avant toute fusion sur la branche principale :
 6. **Révocation & Final Flush** :
    - Un appareil révoqué (`allow_final_flush = 0`) reçoit `403 roi_device_revoked` sur `/manifest`, `/progression`, `/games`, `/profiles/avatar`, `/parcours` et `/contenu`.
    - Un appareil expiré avec `allow_final_flush = 1` peut effectuer un dernier `POST /progression` / `POST /games` / `POST /profiles/avatar` avant verrouillage.
-7. **Avatars de Profils EEA (`OfflineProfileAvatarTest.php`)** :
+7. **Avatars de Profils EEA & JWT (`OfflineProfileAvatarTest.php`)** :
    - `GET /progression?scope=device` expose `avatar: null` par défaut puis l'objet `ProfileAvatar` persisté.
    - `POST /profiles/avatar` valide les listes autorisées (`piece`, `piece_color`, `piece_set`, `bg_color`, ISO-8601 UTC), isole les membres hors périmètre en HTTP `200` (`status: 'forbidden'`), arbitre les écritures en LWW (`accepted` / `ignored_older`) et respecte l'authentification appareil + *final flush*.
+   - `GET|POST /profiles/avatar` en mode JWT WordPress (incluant un représentant légal `subscriber` sans `X-Selected-Identity`, la sérialisation `{ "avatars": {} }` et la synchronisation croisée avec `GET /progression?scope=device`).

@@ -156,7 +156,7 @@ Authentification par en-tête `X-ROI-Device-Token` (et `X-ROI-Device-Id` optionn
 *   **Activer depuis session WP/JWT :** `POST /wp-json/roi/v1/devices/activate` (`individual` pour tout rôle autorisé, `club` réservé aux entraîneurs/administrateurs).
 *   **Appairer un poste Club :** `POST /wp-json/roi/v1/devices/pair` (code court 8 caractères à usage unique, rate-limit strict IP 5 essais / 15 min → `429`).
 *   **Manifeste différentiel léger :** `GET /wp-json/roi/v1/devices/manifest?since_catalog=...&ack_catalog=...` (`< 5 Ko`, delta calculé sur ring buffer de 20 snapshots).
-*   **Synchronisation LWW des avatars de profil (`EEA`) :** `POST /wp-json/roi/v1/profiles/avatar` (authentifiée par `X-ROI-Device-Token` / `X-ROI-Device-Id`, validation stricte des champs et arbitrage *last-write-wins* sur `updated_at`).
+*   **Synchronisation LWW des avatars de profil (`EEA` & `PWA`) :** `GET /wp-json/roi/v1/profiles/avatar` (JWT WordPress : retourne `{ avatars }` indexé par `member_id` pour l'utilisateur et ses membres associés) et `POST /wp-json/roi/v1/profiles/avatar` (authentifiée par `X-ROI-Device-Token` / `X-ROI-Device-Id` ou JWT WordPress, validation stricte des champs et arbitrage *last-write-wins* sur `updated_at`).
 *   **Administration entraîneur/admin :** `GET /wp-json/roi/v1/devices`, `DELETE /wp-json/roi/v1/devices/{uuid}` (révocation avec `allow_final_flush`), `POST /wp-json/roi/v1/devices/pairing-codes` (TTL 15 min), et `POST /wp-json/roi/v1/devices/catalog/force-reset` (forçage `full_reset_required`).
 
 ## Comment Utiliser

@@ -73,9 +73,14 @@ class Profiles_Controller {
 			'/' . $this->rest_base . '/avatar',
 			array(
 				array(
+					'methods'             => WP_REST_Server::READABLE,
+					'callback'            => array( $this, 'obtenir_avatars' ),
+					'permission_callback' => array( $this, 'check_avatar_read_permissions' ),
+				),
+				array(
 					'methods'             => WP_REST_Server::CREATABLE,
 					'callback'            => array( $this, 'enregistrer_avatars' ),
-					'permission_callback' => array( $this, 'check_device_permissions' ),
+					'permission_callback' => array( $this, 'check_avatar_write_permissions' ),
 					'args'                => array(
 						'avatars' => array(
 							'type'              => 'array',
@@ -89,33 +94,90 @@ class Profiles_Controller {
 	}
 
 	/**
-	 * Permission callback requiring a valid X-ROI-Device-Token (and optional matching X-ROI-Device-Id).
+	 * Permission callback for GET /roi/v1/profiles/avatar.
+	 * Requires an authenticated WordPress user (cookie/JWT), including legal representatives
+	 * without X-Selected-Identity; explicitly rejects Device-Token-only requests.
+	 *
+	 * @return bool|WP_Error
+	 */
+	public function check_avatar_read_permissions(): bool|WP_Error {
+		if ( is_user_logged_in() ) {
+			return true;
+		}
+
+		return new WP_Error(
+			'rest_forbidden',
+			__( 'Vous devez être connecté.', 'roi' ),
+			array( 'status' => 401 )
+		);
+	}
+
+	/**
+	 * Permission callback for POST /roi/v1/profiles/avatar.
+	 * Accepts either X-ROI-Device-Token (EEA offline devices) or an authenticated WordPress user (JWT/session).
 	 *
 	 * @param WP_REST_Request $request Incoming REST request.
 	 * @return bool|WP_Error
 	 */
-	public function check_device_permissions( WP_REST_Request $request ): bool|WP_Error {
-		$auth_result = ( new Device_Auth_Service() )->authenticate_request( $request );
-		if ( is_wp_error( $auth_result ) ) {
-			return $auth_result;
+	public function check_avatar_write_permissions( WP_REST_Request $request ): bool|WP_Error {
+		$raw_device_token = trim( (string) $request->get_header( 'X-ROI-Device-Token' ) );
+		if ( '' !== $raw_device_token ) {
+			$auth_result = ( new Device_Auth_Service() )->authenticate_request( $request );
+			if ( is_wp_error( $auth_result ) ) {
+				return $auth_result;
+			}
+
+			return true;
 		}
 
-		return true;
+		if ( is_user_logged_in() ) {
+			return true;
+		}
+
+		return new WP_Error(
+			'rest_forbidden',
+			__( 'Authentification requise.', 'roi' ),
+			array( 'status' => 401 )
+		);
 	}
 
 	/**
-	 * POST /roi/v1/profiles/avatar — Batch LWW sync of profile avatars from offline EEA devices.
+	 * GET /roi/v1/profiles/avatar — Returns avatars map indexed by member_id for the authenticated WP user.
+	 *
+	 * @param WP_REST_Request $request Incoming REST request.
+	 * @return WP_REST_Response|WP_Error
+	 */
+	public function obtenir_avatars( WP_REST_Request $request ): WP_REST_Response|WP_Error { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.Found
+		if ( ! is_user_logged_in() ) {
+			return new WP_Error(
+				'rest_forbidden',
+				__( 'Vous devez être connecté.', 'roi' ),
+				array( 'status' => 401 )
+			);
+		}
+
+		$user    = wp_get_current_user();
+		$avatars = $this->avatar_service->get_avatars_for_user( $user );
+
+		return new WP_REST_Response(
+			array( 'avatars' => (object) $avatars ),
+			200
+		);
+	}
+
+	/**
+	 * POST /roi/v1/profiles/avatar — Batch LWW sync of profile avatars from offline EEA devices or WP JWT sessions.
 	 *
 	 * @param WP_REST_Request $request Incoming REST request.
 	 * @return WP_REST_Response|WP_Error
 	 */
 	public function enregistrer_avatars( WP_REST_Request $request ): WP_REST_Response|WP_Error {
 		$device = Device_Auth_Service::get_device_from_request( $request );
-		if ( ! $device instanceof Device_Context_DTO ) {
+		if ( ! $device instanceof Device_Context_DTO && ! is_user_logged_in() ) {
 			return new WP_Error(
 				'rest_forbidden',
-				__( 'Authentification d\'appareil requise.', 'roi' ),
-				array( 'status' => 403 )
+				__( 'Authentification requise.', 'roi' ),
+				array( 'status' => 401 )
 			);
 		}
 
