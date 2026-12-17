@@ -127,4 +127,36 @@ class Html_Processor {
 
 		return $html;
 	}
+
+	/**
+	 * Extracts unique media URLs (<img src> and <source src>) from HTML markup using WP_HTML_Tag_Processor.
+	 *
+	 * @param string $html HTML markup to inspect.
+	 * @return list<string> Unique media URLs in document order.
+	 */
+	public function extract_media_urls( string $html ): array {
+		if ( '' === trim( $html ) || ! class_exists( 'WP_HTML_Tag_Processor' ) ) {
+			return array();
+		}
+
+		$processor = new WP_HTML_Tag_Processor( $html );
+		$urls      = array();
+
+		while ( $processor->next_tag() ) {
+			$tag = strtoupper( (string) $processor->get_tag() );
+			if ( 'IMG' !== $tag && 'SOURCE' !== $tag ) {
+				continue;
+			}
+
+			$src = $processor->get_attribute( 'src' );
+			if ( is_string( $src ) ) {
+				$trimmed = trim( $src );
+				if ( '' !== $trimmed ) {
+					$urls[] = $trimmed;
+				}
+			}
+		}
+
+		return array_values( array_unique( $urls ) );
+	}
 }

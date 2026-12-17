@@ -106,7 +106,8 @@ class Menu {
 			'edit.php?post_type=roi_exercice' => 5,
 			'edit.php?post_type=roi_partie'   => 6,
 			'roi-backup-restore'              => 7,
-			'roi-settings'                    => 8,
+			'roi-offline-devices'             => 8,
+			'roi-settings'                    => 9,
 		);
 
 		$items_by_slug = array();

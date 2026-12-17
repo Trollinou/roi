@@ -33,6 +33,55 @@ class Plugin {
 		$roles = new Roles();
 		$roles->init();
 
+		// Ensure database schema and migrations are up to date on version bumps.
+		add_action( 'init', array( Activator::class, 'maybe_upgrade_database' ), 1 );
+		add_action(
+			'init',
+			static function (): void {
+				if ( false === get_option( 'roi_virtual_progression_migrated_v1', false ) ) {
+					$migrated = ( new \ROI\Services\Progression\Progression_Service() )->migrate_legacy_virtual_usermeta();
+					update_option( 'roi_virtual_progression_migrated_v1', gmdate( 'c' ) . ':' . $migrated, false );
+				}
+			},
+			2
+		);
+
+		// Register offline game idempotency meta on roi_partie and member avatar meta on adherent.
+		add_action(
+			'init',
+			static function (): void {
+				register_post_meta(
+					'roi_partie',
+					'_roi_game_client_uuid',
+					array(
+						'type'              => 'string',
+						'single'            => true,
+						'default'           => '',
+						'show_in_rest'      => true,
+						'sanitize_callback' => 'sanitize_text_field',
+						'auth_callback'     => static function ( bool $allowed, string $meta_key, int $post_id ): bool {
+							return \ROI\API\REST\Permissions_Helper::is_trainer_or_admin() || current_user_can( 'edit_post', $post_id );
+						},
+					)
+				);
+
+				register_post_meta(
+					'adherent',
+					\ROI\Services\Progression\Avatar_Service::META_KEY,
+					array(
+						'type'              => 'string',
+						'single'            => true,
+						'default'           => '',
+						'show_in_rest'      => true,
+						'sanitize_callback' => 'sanitize_text_field',
+						'auth_callback'     => static function ( bool $allowed, string $meta_key, int $post_id ): bool {
+							return \ROI\API\REST\Permissions_Helper::is_trainer_or_admin() || current_user_can( 'edit_post', $post_id );
+						},
+					)
+				);
+			}
+		);
+
 		// Cache invalidation & object cache handlers.
 		\ROI\API\REST\Parcours_Controller::register_cache_hooks();
 
@@ -45,6 +94,8 @@ class Plugin {
 				( new \ROI\API\REST\Contenu_Controller() )->register_routes();
 				( new \ROI\API\REST\Progression_Controller() )->register_routes();
 				( new \ROI\API\REST\Config_Controller() )->register_routes();
+				( new \ROI\API\REST\Devices_Controller() )->register_routes();
+				( new \ROI\API\REST\Profiles_Controller() )->register_routes();
 			}
 		);
 
@@ -87,6 +138,7 @@ class Plugin {
 			$admin_assets = new \ROI\Admin\Assets();
 			$admin_assets->init();
 			( new \ROI\Admin\Suivi_Page() )->init();
+			( new \ROI\Admin\Offline_Devices_Page() )->init();
 			( new \ROI\Admin\Backup() )->init();
 			( new \ROI\Admin\Columns() )->init();
 			( new \ROI\Admin\Settings\Main() )->init();

@@ -9,4 +9,5 @@ export * from './api/parcours';
 export * from './api/progression';
 export * from './api/games';
 export * from './api/config';
+export * from './api/offline';
 export * from './exercises';
