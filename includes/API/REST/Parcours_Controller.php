@@ -345,38 +345,36 @@ class Parcours_Controller {
 					$active_adherent_id = $linked_ids[0];
 				}
 			}
-		} else {
-			if ( $active_adherent_id > 0 ) {
-				if ( ! Permissions_Helper::can_access_member( $active_adherent_id ) ) {
-					return new WP_Error(
-						'rest_forbidden',
-						__( 'Accès refusé pour cet adhérent.', 'roi' ),
-						array( 'status' => 403 )
-					);
-				}
-				if ( ! $bridge->is_member_active( $active_adherent_id, true ) ) {
-					return new WP_Error(
-						'adherent_inactive',
-						__( 'Cet adhérent n\'est pas actif sur la saison en cours.', 'roi' ),
-						array( 'status' => 403 )
-					);
-				}
-			} elseif ( '' === $selected_identity || 'wp_virtual' === $selected_identity || str_starts_with( $selected_identity, 'rep_' ) ) {
-				$active_adherent_id = $bridge->get_direct_member_id_for_user( (int) $user->ID, true );
-				if ( $active_adherent_id <= 0 && ! Permissions_Helper::is_privileged_role() ) {
-					return new WP_Error(
-						'adherent_required',
-						__( 'L\'apprentissage est réservé aux adhérents actifs.', 'roi' ),
-						array( 'status' => 403 )
-					);
-				}
-			} else {
+		} elseif ( $active_adherent_id > 0 ) {
+			if ( ! Permissions_Helper::can_access_member( $active_adherent_id ) ) {
 				return new WP_Error(
-					'invalid_identity',
-					__( 'Identité sélectionnée invalide.', 'roi' ),
+					'rest_forbidden',
+					__( 'Accès refusé pour cet adhérent.', 'roi' ),
 					array( 'status' => 403 )
 				);
 			}
+			if ( ! $bridge->is_member_active( $active_adherent_id, true ) ) {
+				return new WP_Error(
+					'adherent_inactive',
+					__( 'Cet adhérent n\'est pas actif sur la saison en cours.', 'roi' ),
+					array( 'status' => 403 )
+				);
+			}
+		} elseif ( '' === $selected_identity || 'wp_virtual' === $selected_identity || str_starts_with( $selected_identity, 'rep_' ) ) {
+			$active_adherent_id = $bridge->get_direct_member_id_for_user( (int) $user->ID, true );
+			if ( $active_adherent_id <= 0 && ! Permissions_Helper::is_privileged_role() ) {
+				return new WP_Error(
+					'adherent_required',
+					__( 'L\'apprentissage est réservé aux adhérents actifs.', 'roi' ),
+					array( 'status' => 403 )
+				);
+			}
+		} else {
+			return new WP_Error(
+				'invalid_identity',
+				__( 'Identité sélectionnée invalide.', 'roi' ),
+				array( 'status' => 403 )
+			);
 		}
 
 		// Récupérer les groupes associés à l'adhérent actif (taxonomie dame_group).
